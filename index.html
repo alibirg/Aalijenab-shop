@@ -86,6 +86,9 @@ input,textarea{width:100%;padding:11px;border-radius:10px;border:1px solid #2a2c
 .support details{background:#1d1f26;border-radius:10px;padding:10px 12px;margin:8px 0}
 .support summary{cursor:pointer;font-size:14px;font-weight:700;color:#f5ead2}
 .support details p{margin-top:6px;color:#c9c2ae}
+.payopts{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.payopt{display:flex;align-items:center;gap:8px;background:#1d1f26;border:1px solid #2a2c35;border-radius:10px;padding:11px;margin:0;font-size:14px;cursor:pointer}
+.payopt input{width:auto;accent-color:#e8c476}
 </style>
 </head>
 <body>
@@ -124,6 +127,8 @@ const cart = {}; // id -> qty
 let pinLat = null, pinLng = null, mapObj = null, marker = null;
 const formVals = {};
 let appliedCode = null, appliedPct = 0, discMsg = "", discOk = false;
+let payMethod = "card"; // "card" | "cod"
+const PAY_LABELS = {card:"💳 کارت‌به‌کارت", cod:"💵 پرداخت هنگام تحویل"};
 
 function cartQty(){ return Object.values(cart).reduce((a,b)=>a+b,0); }
 function cartTotal(){ return Object.entries(cart).reduce((s,[id,q])=>s+byId(id).price*q,0); }
@@ -255,7 +260,8 @@ function setQty(id,q){
   if (q<=0 || st<=0) delete cart[id]; else cart[id]=Math.min(99,st,q);
   syncBadge(); showCart();
 }
-function saveForm(){ ["fName","fPhone","fAddr","fPostal","fDiscount"].forEach(id=>{ const el=document.getElementById(id); if(el) formVals[id]=el.value; }); }
+function saveForm(){ ["fName","fPhone","fAddr","fPostal","fDiscount"].forEach(id=>{ const el=document.getElementById(id); if(el) formVals[id]=el.value; });
+  const pm=document.querySelector('input[name="payMethod"]:checked'); if(pm) payMethod=pm.value; }
 function showCart(){
   saveForm();
   const ids = Object.keys(cart);
@@ -284,6 +290,11 @@ function showCart(){
      <label>شماره موبایل</label><input id="fPhone" inputmode="tel" placeholder="۰۹۱۲...">
      <label>آدرس</label><textarea id="fAddr" rows="3"></textarea>
      <label>کد پستی (اختیاری)</label><input id="fPostal" inputmode="numeric" placeholder="۱۰ رقم">
+     <label>روش پرداخت</label>
+     <div class="payopts">
+      <label class="payopt"><input type="radio" name="payMethod" value="card"${payMethod==="card" ? " checked" : ""}> 💳 کارت‌به‌کارت</label>
+      <label class="payopt"><input type="radio" name="payMethod" value="cod"${payMethod==="cod" ? " checked" : ""}> 💵 پرداخت هنگام تحویل</label>
+     </div>
      <label>مکان تحویل روی نقشه (اختیاری)</label>
      <div id="map"></div>
      <button type="button" class="locbtn" data-act="loc">📍 مکان من</button>
@@ -373,6 +384,9 @@ function submitOrder(){
   if (name.length < 2) { err.textContent = "نام را وارد کنید."; return; }
   if (!/^09\d{9}$/.test(phone)) { err.textContent = "شماره موبایل معتبر نیست (با ۰۹ شروع شود)."; return; }
   if (!address) { err.textContent = "آدرس را وارد کنید."; return; }
+  const pmEl = document.querySelector('input[name="payMethod"]:checked');
+  if (!pmEl || (pmEl.value !== "card" && pmEl.value !== "cod")) { err.textContent = "روش پرداخت را انتخاب کنید."; return; }
+  payMethod = pmEl.value;
   const postal = document.getElementById("fPostal").value.trim().replace(/[۰-۹٠-٩]/g, c => "۰۱۲۳۴۵۶۷۸۹".indexOf(c) >= 0 ? "۰۱۲۳۴۵۶۷۸۹".indexOf(c) : "٠١٢٣٤٥٦٧٨٩".indexOf(c)).replace(/[\s-]/g,"");
   if (postal && !/^\d{10}$/.test(postal)) { err.textContent = "کد پستی باید ۱۰ رقم باشد."; return; }
   const discEl = document.getElementById("fDiscount");
@@ -387,7 +401,7 @@ function submitOrder(){
   const items = Object.entries(cart).map(([id,qty]) => ({id, qty}));
   const total = finalTotal();
   if (tg && tg.initData) {
-    tg.sendData(JSON.stringify({type:"order", items, name, phone, address, total, postal_code: postal || null, lat: pinLat, lng: pinLng, discount_code: appliedCode}));
+    tg.sendData(JSON.stringify({type:"order", items, name, phone, address, total, postal_code: postal || null, lat: pinLat, lng: pinLng, discount_code: appliedCode, payment_method: payMethod}));
     tg.close();
     return;
   }
@@ -397,6 +411,8 @@ function submitOrder(){
    <div>${lines}</div><div class="total">جمع کل: ${fa(cartTotal())} تومان</div>
    ${appliedCode ? `<div class="discountline">🎟 تخفیف (${appliedCode}، ٪${fa(appliedPct)}): −${fa(discountAmount())} تومان</div>
    <div class="total">مبلغ قابل پرداخت: ${fa(total)} تومان</div>` : ""}
+   <div>روش پرداخت: ${PAY_LABELS[payMethod]}</div>
+   <div>${payMethod==="card" ? "شماره کارت بعد از تأیید سفارش ارسال می‌شود." : "مبلغ هنگام تحویل پرداخت می‌شود."}</div>
    <div>${name} — ${fa(Number(phone))}</div>
    <button type="button" class="back" data-act="shop">بازگشت به فروشگاه</button></div>`;
   v.className = "view on"; showOnly("doneView");
