@@ -57,6 +57,11 @@ input,textarea{width:100%;padding:11px;border-radius:10px;border:1px solid #2a2c
 #map{height:220px;border-radius:12px;margin-top:6px;background:#262933;z-index:1}
 .maphint{font-size:12px;color:#8a8fa3;margin-top:6px}
 .locbtn{background:#262933;color:#e8c476;border:none;border-radius:10px;padding:9px 14px;font-family:inherit;font-size:13px;cursor:pointer;margin-top:8px}
+.searchwrap{position:relative;margin-bottom:8px}
+#searchInput{padding-left:38px}
+#clearSearch{position:absolute;left:6px;top:50%;transform:translateY(-50%);background:#262933;color:#e8c476;border:none;border-radius:8px;width:28px;height:28px;font-size:15px;cursor:pointer;display:none}
+#searchCount{font-size:12px;color:#8a8fa3;margin:0 2px 8px;min-height:15px}
+#grid .empty{grid-column:1/-1}
 </style>
 </head>
 <body>
@@ -66,7 +71,12 @@ input,textarea{width:100%;padding:11px;border-radius:10px;border:1px solid #2a2c
 <div id="shopView">
  <div class="layout">
   <nav id="cats"></nav>
-  <main><div id="grid"></div></main>
+  <main>
+   <div class="searchwrap"><input id="searchInput" type="search" placeholder="🔍 جستجوی محصول…" autocomplete="off">
+   <button type="button" id="clearSearch" data-act="clearSearch" aria-label="پاک کردن جستجو">✕</button></div>
+   <div id="searchCount"></div>
+   <div id="grid"></div>
+  </main>
  </div>
 </div>
 
@@ -82,6 +92,7 @@ if (tg && tg.initData) { tg.ready(); tg.expand(); }
 const fa = n => n.toLocaleString("fa-IR");
 const byId = id => PRODUCTS.find(p => p.id === id);
 let sel = "all";
+let query = "";
 const cart = {}; // id -> qty
 let pinLat = null, pinLng = null, mapObj = null, marker = null;
 const formVals = {};
@@ -104,8 +115,31 @@ function renderCats(){
   document.getElementById("cats").innerHTML = all.map(c =>
     `<button type="button" class="${sel===c.id?"sel":""}" data-cat="${c.id}">${c.emoji}<br>${c.name}</button>`).join("");
 }
+function normFa(s){
+  return (s||"").toString().trim().toLowerCase()
+    .replace(/ي/g,"ی").replace(/ك/g,"ک").replace(/ة/g,"ه")
+    .replace(/[ً-ٰٟ]/g,"").replace(/‌/g," ").replace(/\s+/g," ");
+}
+function catName(id){ const c = CATS.find(c=>c.id===id); return c ? c.name : ""; }
+function filteredProducts(){
+  const q = normFa(query);
+  if (!q) return PRODUCTS.filter(p => sel==="all" || p.category===sel);
+  const tokens = q.split(" ");
+  return PRODUCTS.filter(p => {
+    const hay = normFa(p.name + " " + (p.description||"") + " " + catName(p.category));
+    return tokens.every(t => hay.includes(t));
+  });
+}
 function renderGrid(){
-  const items = PRODUCTS.filter(p => sel==="all" || p.category===sel);
+  const items = filteredProducts();
+  const cnt = document.getElementById("searchCount");
+  if (cnt) cnt.textContent = normFa(query) ? fa(items.length) + " محصول" : "";
+  const clr = document.getElementById("clearSearch");
+  if (clr) clr.style.display = query ? "block" : "none";
+  if (!items.length) {
+    document.getElementById("grid").innerHTML = `<div class="empty">محصولی پیدا نشد</div>`;
+    return;
+  }
   document.getElementById("grid").innerHTML = items.map(p => `
    <div class="card" data-detail="${p.id}">
     <img loading="lazy" src="${p.photos[0]}" alt="">
@@ -256,15 +290,21 @@ document.addEventListener("click", function(e){
   const ac = t.closest("[data-addcart]");
   if (ac) { addToCart(ac.getAttribute("data-addcart"), ac); showCart(); return; }
   const cat = t.closest("[data-cat]");
-  if (cat) { sel = cat.getAttribute("data-cat"); renderCats(); renderGrid(); return; }
+  if (cat) { sel = cat.getAttribute("data-cat"); query = "";
+    const si = document.getElementById("searchInput"); if (si) si.value = "";
+    renderCats(); renderGrid(); return; }
   const q = t.closest("[data-qty]");
   if (q) { const parts = q.getAttribute("data-qty").split("|"); setQty(parts[0], parseInt(parts[1],10)); return; }
   const act = t.closest("[data-act]");
   if (act) { const a = act.getAttribute("data-act");
     if (a==="cart") showCart(); else if (a==="shop") showShop(); else if (a==="submit") submitOrder(); else if (a==="loc") myLocation();
+    else if (a==="clearSearch") { query = ""; const si=document.getElementById("searchInput"); if(si){si.value=""; si.focus();} renderGrid(); }
     return; }
   const card = t.closest("[data-detail]");
   if (card) showDetail(card.getAttribute("data-detail"));
+});
+document.addEventListener("input", function(e){
+  if (e.target && e.target.id === "searchInput") { query = e.target.value; renderGrid(); }
 });
 renderCats(); renderGrid(); syncBadge();
 </script>
