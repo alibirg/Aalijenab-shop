@@ -77,11 +77,21 @@ input,textarea{width:100%;padding:11px;border-radius:10px;border:1px solid #2a2c
 #clearSearch{position:absolute;left:6px;top:50%;transform:translateY(-50%);background:#262933;color:#e8c476;border:none;border-radius:8px;width:28px;height:28px;font-size:15px;cursor:pointer;display:none}
 #searchCount{font-size:12px;color:#8a8fa3;margin:0 2px 8px;min-height:15px}
 #grid .empty{grid-column:1/-1}
+.headbtns{display:flex;gap:6px;align-items:center}
+#supportBtn{background:#262933;color:#e8c476;border:none;border-radius:10px;padding:8px 10px;font-family:inherit;font-size:13px;cursor:pointer}
+.support h3{font-size:15px;color:#e8c476;margin:16px 0 6px}
+.support p,.support li{font-size:14px;line-height:1.9;color:#e9e0c8}
+.support ul{padding-right:18px}
+.linkbtn{display:block;text-align:center;background:#262933;color:#e8c476;text-decoration:none;border-radius:10px;padding:11px;margin:8px 0;font-size:14px;font-weight:700}
+.support details{background:#1d1f26;border-radius:10px;padding:10px 12px;margin:8px 0}
+.support summary{cursor:pointer;font-size:14px;font-weight:700;color:#f5ead2}
+.support details p{margin-top:6px;color:#c9c2ae}
 </style>
 </head>
 <body>
 <header><span>✨ عالی‌جناب دکور</span>
-<button type="button" id="cartBtn" data-act="cart">🛒 سبد: <span id="cartCount">۰</span></button></header>
+<span class="headbtns"><button type="button" id="supportBtn" data-act="support">📞 پشتیبانی</button>
+<button type="button" id="cartBtn" data-act="cart">🛒 سبد: <span id="cartCount">۰</span></button></span></header>
 
 <div id="shopView">
  <div class="layout">
@@ -98,6 +108,7 @@ input,textarea{width:100%;padding:11px;border-radius:10px;border:1px solid #2a2c
 <div id="detailView" class="view"></div>
 <div id="cartView" class="view"></div>
 <div id="doneView" class="view"></div>
+<div id="supportView" class="view"></div>
 
 <script>
 const CATS = [{"id": "chandelier", "name": "لوستر", "emoji": "💡"}, {"id": "lamp", "name": "آباژور", "emoji": "🛋"}, {"id": "painting", "name": "تابلو", "emoji": "🖼"}, {"id": "clock", "name": "ساعت دیواری", "emoji": "🕰"}, {"id": "statue", "name": "مجسمه کوچک", "emoji": "🗿"}];
@@ -190,11 +201,42 @@ function renderGrid(){
     </div></div>`; }).join("");
 }
 function showOnly(id){
-  ["shopView","detailView","cartView","doneView"].forEach(v =>
+  ["shopView","detailView","cartView","doneView","supportView"].forEach(v =>
     document.getElementById(v).style.display = v===id ? "block" : "none");
   window.scrollTo(0,0);
 }
 function showShop(){ showOnly("shopView"); }
+function showSupport(){
+  document.getElementById("supportView").innerHTML = `
+   <button type="button" class="back" data-act="shop">→ بازگشت</button>
+   <div class="support">
+   <h2>📞 پشتیبانی عالی‌جناب دکور</h2>
+   <h3>راه‌های ارتباط</h3>
+   <a class="linkbtn" href="https://t.me/AalijenabDecor" target="_blank" rel="noopener">📢 کانال تلگرام: @AalijenabDecor</a>
+   <a class="linkbtn" href="https://t.me/AalijenabDecorbot" target="_blank" rel="noopener">🤖 ربات فروشگاه: @AalijenabDecorbot</a>
+   <p>برای پرسش درباره محصول یا سفارش، در ربات فروشگاه پیام بفرستید.</p>
+   <h3>ساعات پاسخگویی</h3>
+   <p>هر روز از ساعت ۹ تا ۲۱ پاسخگوی شما هستیم.</p>
+   <h3>قوانین ارسال و بازگشت</h3>
+   <ul>
+    <li>سفارش‌ها پس از ثبت و هماهنگی پرداخت، در سریع‌ترین زمان ممکن ارسال می‌شوند.</li>
+    <li>هزینه و زمان ارسال پیش از پرداخت با مشتری هماهنگ می‌شود.</li>
+    <li>در صورت آسیب‌دیدگی کالا هنگام تحویل، حداکثر تا ۴۸ ساعت با پشتیبانی در تماس باشید تا تعویض یا بازگشت انجام شود.</li>
+    <li>کالای بازگشتی باید سالم و بدون استفاده باشد.</li>
+   </ul>
+   <h3>سوالات متداول</h3>
+   <details><summary>چطور سفارش بدهم؟</summary>
+    <p>محصول را به سبد خرید اضافه کنید، وارد سبد شوید، اطلاعات خود را وارد و «ثبت سفارش» را بزنید. پس از ثبت، برای هماهنگی با شما تماس می‌گیریم.</p></details>
+   <details><summary>پرداخت چطور انجام می‌شود؟</summary>
+    <p>پس از ثبت سفارش، نحوه پرداخت (کارت‌به‌کارت یا پرداخت هنگام تحویل) با شما هماهنگ می‌شود.</p></details>
+   <details><summary>ارسال چقدر طول می‌کشد؟</summary>
+    <p>زمان ارسال به شهر مقصد بستگی دارد و پیش از پرداخت به شما اعلام می‌شود.</p></details>
+   <details><summary>امکان بازگشت کالا وجود دارد؟</summary>
+    <p>بله؛ اگر کالا هنگام تحویل آسیب دیده باشد، تا ۴۸ ساعت اطلاع دهید تا تعویض یا بازگشت انجام شود.</p></details>
+   </div>`;
+  document.getElementById("supportView").className = "view on";
+  showOnly("supportView");
+}
 function showDetail(id){
   const p = byId(id);
   document.getElementById("detailView").innerHTML = `
@@ -373,7 +415,7 @@ document.addEventListener("click", function(e){
   if (q) { const parts = q.getAttribute("data-qty").split("|"); setQty(parts[0], parseInt(parts[1],10)); return; }
   const act = t.closest("[data-act]");
   if (act) { const a = act.getAttribute("data-act");
-    if (a==="cart") showCart(); else if (a==="shop") showShop(); else if (a==="submit") submitOrder(); else if (a==="loc") myLocation(); else if (a==="applyDiscount") applyDiscount(false);
+    if (a==="cart") showCart(); else if (a==="shop") showShop(); else if (a==="support") showSupport(); else if (a==="submit") submitOrder(); else if (a==="loc") myLocation(); else if (a==="applyDiscount") applyDiscount(false);
     else if (a==="clearSearch") { query = ""; const si=document.getElementById("searchInput"); if(si){si.value=""; si.focus();} renderGrid(); }
     return; }
   const card = t.closest("[data-detail]");
