@@ -54,6 +54,9 @@ input,textarea{width:100%;padding:11px;border-radius:10px;border:1px solid #2a2c
  font-family:inherit;font-size:16px;font-weight:700;cursor:pointer;margin-top:14px}
 .empty{text-align:center;color:#8a8fa3;padding:40px 0}
 .ok{text-align:center;padding:30px 10px;line-height:2}
+#map{height:220px;border-radius:12px;margin-top:6px;background:#262933;z-index:1}
+.maphint{font-size:12px;color:#8a8fa3;margin-top:6px}
+.locbtn{background:#262933;color:#e8c476;border:none;border-radius:10px;padding:9px 14px;font-family:inherit;font-size:13px;cursor:pointer;margin-top:8px}
 </style>
 </head>
 <body>
@@ -80,6 +83,8 @@ const fa = n => n.toLocaleString("fa-IR");
 const byId = id => PRODUCTS.find(p => p.id === id);
 let sel = "all";
 const cart = {}; // id -> qty
+let pinLat = null, pinLng = null, mapObj = null, marker = null;
+const formVals = {};
 
 function cartQty(){ return Object.values(cart).reduce((a,b)=>a+b,0); }
 function cartTotal(){ return Object.entries(cart).reduce((s,[id,q])=>s+byId(id).price*q,0); }
@@ -131,7 +136,9 @@ function setQty(id,q){
   if (q<=0) delete cart[id]; else cart[id]=Math.min(99,q);
   syncBadge(); showCart();
 }
+function saveForm(){ ["fName","fPhone","fAddr","fPostal"].forEach(id=>{ const el=document.getElementById(id); if(el) formVals[id]=el.value; }); }
 function showCart(){
+  saveForm();
   const ids = Object.keys(cart);
   let html = `<button type="button" class="back" data-act="shop">→ ادامه خرید</button><h2>سبد خرید</h2>`;
   if (!ids.length) {
@@ -150,11 +157,63 @@ function showCart(){
      <label>نام و نام خانوادگی</label><input id="fName" autocomplete="name">
      <label>شماره موبایل</label><input id="fPhone" inputmode="tel" placeholder="۰۹۱۲...">
      <label>آدرس</label><textarea id="fAddr" rows="3"></textarea>
+     <label>کد پستی (اختیاری)</label><input id="fPostal" inputmode="numeric" placeholder="۱۰ رقم">
+     <label>مکان تحویل روی نقشه (اختیاری)</label>
+     <div id="map"></div>
+     <button type="button" class="locbtn" data-act="loc">📍 مکان من</button>
+     <div class="maphint" id="locTxt">روی نقشه بزنید تا مکان مشخص شود.</div>
      <div class="err" id="fErr"></div>
      <button type="button" class="submit" data-act="submit">ثبت سفارش</button>`;
   }
   const v = document.getElementById("cartView");
   v.innerHTML = html; v.className = "view on"; showOnly("cartView");
+  ["fName","fPhone","fAddr","fPostal"].forEach(id=>{ const el=document.getElementById(id); if(el && formVals[id]) el.value=formVals[id]; });
+  if (ids.length) initMap();
+}
+function setPin(lat,lng,pan){
+  pinLat = Math.round(lat*1e6)/1e6; pinLng = Math.round(lng*1e6)/1e6;
+  const t = document.getElementById("locTxt");
+  if (t) t.textContent = "✅ مکان انتخاب شد: " + pinLat + ", " + pinLng;
+  if (mapObj && window.L) {
+    if (marker) marker.setLatLng([pinLat,pinLng]);
+    else { marker = L.marker([pinLat,pinLng],{draggable:true}).addTo(mapObj);
+      marker.on("dragend", ()=>{ const ll = marker.getLatLng(); setPin(ll.lat,ll.lng,false); }); }
+    if (pan) mapObj.setView([pinLat,pinLng], 15);
+  }
+}
+function initMap(){
+  const el = document.getElementById("map");
+  if (!el) return;
+  mapObj = null; marker = null;
+  const build = () => { try {
+    if (!document.getElementById("map") || !window.L) return;
+    mapObj = L.map("map").setView(pinLat!==null ? [pinLat,pinLng] : [35.6892,51.3890], pinLat!==null ? 15 : 12);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      {maxZoom:19, attribution:"© OpenStreetMap"}).addTo(mapObj);
+    mapObj.on("click", e => setPin(e.latlng.lat, e.latlng.lng, false));
+    if (pinLat!==null) setPin(pinLat,pinLng,false);
+    setTimeout(()=>{ try{ mapObj.invalidateSize(); }catch(e){} }, 200);
+  } catch(e){} };
+  if (window.L) { build(); return; }
+  try {
+    const css = document.createElement("link"); css.rel="stylesheet";
+    css.href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"; document.head.appendChild(css);
+    const js = document.createElement("script");
+    js.src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+    js.onload = build;
+    js.onerror = () => { const t=document.getElementById("locTxt");
+      if(t) t.textContent="نقشه بارگذاری نشد؛ بدون مکان هم می‌توانید سفارش دهید."; };
+    document.head.appendChild(js);
+  } catch(e){}
+}
+function myLocation(){
+  const t = document.getElementById("locTxt");
+  if (!navigator.geolocation) { if(t) t.textContent="مکان‌یابی در این دستگاه در دسترس نیست."; return; }
+  if(t) t.textContent="در حال یافتن مکان شما…";
+  navigator.geolocation.getCurrentPosition(
+    pos => setPin(pos.coords.latitude, pos.coords.longitude, true),
+    () => { if(t) t.textContent="مکان پیدا نشد؛ روی نقشه بزنید."; },
+    {timeout:10000});
 }
 function normPhone(s){
   const map = {"۰":"0","۱":"1","۲":"2","۳":"3","۴":"4","۵":"5","۶":"6","۷":"7","۸":"8","۹":"9",
@@ -173,10 +232,12 @@ function submitOrder(){
   if (name.length < 2) { err.textContent = "نام را وارد کنید."; return; }
   if (!/^09\d{9}$/.test(phone)) { err.textContent = "شماره موبایل معتبر نیست (با ۰۹ شروع شود)."; return; }
   if (!address) { err.textContent = "آدرس را وارد کنید."; return; }
+  const postal = document.getElementById("fPostal").value.trim().replace(/[۰-۹٠-٩]/g, c => "۰۱۲۳۴۵۶۷۸۹".indexOf(c) >= 0 ? "۰۱۲۳۴۵۶۷۸۹".indexOf(c) : "٠١٢٣٤٥٦٧٨٩".indexOf(c)).replace(/[\s-]/g,"");
+  if (postal && !/^\d{10}$/.test(postal)) { err.textContent = "کد پستی باید ۱۰ رقم باشد."; return; }
   const items = Object.entries(cart).map(([id,qty]) => ({id, qty}));
   const total = cartTotal();
   if (tg && tg.initData) {
-    tg.sendData(JSON.stringify({type:"order", items, name, phone, address, total}));
+    tg.sendData(JSON.stringify({type:"order", items, name, phone, address, total, postal_code: postal || null, lat: pinLat, lng: pinLng}));
     tg.close();
     return;
   }
@@ -200,7 +261,7 @@ document.addEventListener("click", function(e){
   if (q) { const parts = q.getAttribute("data-qty").split("|"); setQty(parts[0], parseInt(parts[1],10)); return; }
   const act = t.closest("[data-act]");
   if (act) { const a = act.getAttribute("data-act");
-    if (a==="cart") showCart(); else if (a==="shop") showShop(); else if (a==="submit") submitOrder();
+    if (a==="cart") showCart(); else if (a==="shop") showShop(); else if (a==="submit") submitOrder(); else if (a==="loc") myLocation();
     return; }
   const card = t.closest("[data-detail]");
   if (card) showDetail(card.getAttribute("data-detail"));
