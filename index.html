@@ -334,7 +334,7 @@ function renderGrid(){
 }
 function showOnly(id){
   ["shopView","detailView","cartView","doneView","supportView"].forEach(v =>
-    document.getElementById(v).style.display = v===id ? "block" : "none");
+    document.getElementById(v).style.display = v===id ? (v==="shopView" ? "flex" : "block") : "none");
   window.scrollTo(0,0);
 }
 function showShop(){ showOnly("shopView"); }
