@@ -20,7 +20,11 @@ header{position:sticky;top:0;z-index:5;display:flex;justify-content:space-betwee
 #cats button.sel{background:#e8c476;color:#14151a;font-weight:700}
 main{flex:1;min-width:0;padding:10px}
 #grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.card{background:#1d1f26;border-radius:12px;overflow:hidden;cursor:pointer}
+.card{position:relative;background:#1d1f26;border-radius:12px;overflow:hidden;cursor:pointer}
+.favbtn{position:absolute;top:6px;left:6px;z-index:2;width:34px;height:34px;border:none;border-radius:50%;
+ background:rgba(20,21,26,.75);font-size:17px;cursor:pointer;line-height:1}
+.favdetail{background:#262933;color:#f5ead2;border:none;border-radius:10px;padding:10px 14px;
+ font-family:inherit;font-size:14px;cursor:pointer;margin:8px 0}
 .card img{width:100%;height:120px;object-fit:cover;display:block;background:#262933}
 .card .b{padding:8px}
 .card .n{font-size:13px;min-height:34px}
@@ -129,6 +133,27 @@ const formVals = {};
 let appliedCode = null, appliedPct = 0, discMsg = "", discOk = false;
 let payMethod = "card"; // "card" | "cod"
 const PAY_LABELS = {card:"💳 کارت‌به‌کارت", cod:"💵 پرداخت هنگام تحویل"};
+function loadFavs(){
+  try { const a = JSON.parse(localStorage.getItem("aalijenab_favs") || "[]");
+    return Array.isArray(a) ? a.filter(id => byId(id)) : []; }
+  catch(e){ return []; }
+}
+let favs = loadFavs(); // product ids
+function saveFavs(){ try { localStorage.setItem("aalijenab_favs", JSON.stringify(favs)); } catch(e){} }
+function isFav(id){ return favs.includes(id); }
+function favLabel(on){ return on ? "❤️ در علاقه‌مندی‌ها" : "🤍 افزودن به علاقه‌مندی‌ها"; }
+function toggleFav(id){
+  const on = !isFav(id);
+  favs = on ? favs.concat([id]) : favs.filter(f => f !== id);
+  saveFavs();
+  document.querySelectorAll('[data-fav="' + id + '"]').forEach(b => {
+    b.textContent = b.classList.contains("favdetail") ? favLabel(on) : (on ? "❤️" : "🤍");
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  renderCats();
+  if (sel === "fav") renderGrid();
+  if (tg && tg.HapticFeedback) { try { tg.HapticFeedback.impactOccurred("light"); } catch(e){} }
+}
 
 function cartQty(){ return Object.values(cart).reduce((a,b)=>a+b,0); }
 function cartTotal(){ return Object.entries(cart).reduce((s,[id,q])=>s+byId(id).price*q,0); }
@@ -167,7 +192,8 @@ function addToCart(id, btn){
 }
 
 function renderCats(){
-  const all = [{id:"all",name:"همه",emoji:"✨"}].concat(CATS);
+  const all = [{id:"all",name:"همه",emoji:"✨"}].concat(CATS)
+    .concat([{id:"fav",name:"علاقه‌مندی‌ها" + (favs.length ? " (" + fa(favs.length) + ")" : ""),emoji:"❤️"}]);
   document.getElementById("cats").innerHTML = all.map(c =>
     `<button type="button" class="${sel===c.id?"sel":""}" data-cat="${c.id}">${c.emoji}<br>${c.name}</button>`).join("");
 }
@@ -179,7 +205,7 @@ function normFa(s){
 function catName(id){ const c = CATS.find(c=>c.id===id); return c ? c.name : ""; }
 function filteredProducts(){
   const q = normFa(query);
-  if (!q) return PRODUCTS.filter(p => sel==="all" || p.category===sel);
+  if (!q) return PRODUCTS.filter(p => sel==="all" ? true : sel==="fav" ? isFav(p.id) : p.category===sel);
   const tokens = q.split(" ");
   return PRODUCTS.filter(p => {
     const hay = normFa(p.name + " " + (p.description||"") + " " + catName(p.category));
@@ -189,15 +215,18 @@ function filteredProducts(){
 function renderGrid(){
   const items = filteredProducts();
   const cnt = document.getElementById("searchCount");
-  if (cnt) cnt.textContent = normFa(query) ? fa(items.length) + " محصول" : "";
+  if (cnt) cnt.textContent = (normFa(query) || sel==="fav") ? fa(items.length) + " محصول" : "";
   const clr = document.getElementById("clearSearch");
   if (clr) clr.style.display = query ? "block" : "none";
   if (!items.length) {
-    document.getElementById("grid").innerHTML = `<div class="empty">محصولی پیدا نشد</div>`;
+    document.getElementById("grid").innerHTML = (sel==="fav" && !normFa(query))
+      ? `<div class="empty">❤️ هنوز محصولی به علاقه‌مندی‌ها اضافه نکرده‌اید.<br>روی قلب 🤍 هر محصول بزنید تا اینجا بیاید.</div>`
+      : `<div class="empty">محصولی پیدا نشد</div>`;
     return;
   }
   document.getElementById("grid").innerHTML = items.map(p => { const out = stockOf(p) <= 0; return `
    <div class="card${out ? " out" : ""}" data-detail="${p.id}">
+    <button type="button" class="favbtn" data-fav="${p.id}" aria-label="علاقه‌مندی" aria-pressed="${isFav(p.id)}">${isFav(p.id) ? "❤️" : "🤍"}</button>
     <img loading="lazy" src="${p.photos[0]}" alt="">
     <div class="b"><div class="n">${p.name}</div>
      <div class="price">${priceHtml(p)}</div>
@@ -249,6 +278,7 @@ function showDetail(id){
    <div class="gallery">${p.photos.map(u=>`<img loading="lazy" src="${u}" alt="">`).join("")}</div>
    <div class="dots">● ○ ○ &nbsp; برای دیدن عکس‌های دیگر ورق بزنید</div>
    <h2>${p.name}</h2><div class="desc">${p.description}</div>
+   <button type="button" class="favdetail" data-fav="${p.id}" aria-pressed="${isFav(p.id)}">${favLabel(isFav(p.id))}</button>
    <div class="price" style="font-size:16px">${priceHtml(p)}</div>
    ${stockHtml(p)}
    <button type="button" class="submit" data-addcart="${p.id}"${stockOf(p) <= 0 ? " disabled" : ""}>${stockOf(p) <= 0 ? "ناموجود" : "افزودن به سبد و مشاهده سبد"}</button>`;
@@ -419,6 +449,8 @@ function submitOrder(){
 }
 document.addEventListener("click", function(e){
   const t = e.target;
+  const fav = t.closest("[data-fav]");
+  if (fav) { e.stopPropagation(); toggleFav(fav.getAttribute("data-fav")); return; }
   const add = t.closest("[data-add]");
   if (add) { e.stopPropagation(); addToCart(add.getAttribute("data-add"), add); return; }
   const ac = t.closest("[data-addcart]");
