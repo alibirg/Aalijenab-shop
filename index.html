@@ -25,6 +25,8 @@ main{flex:1;min-width:0;padding:10px}
 .card .b{padding:8px}
 .card .n{font-size:13px;min-height:34px}
 .price{color:#e8c476;font-size:13px;margin:4px 0 8px}
+.add.added{background:#7bc47f!important;color:#10240f;font-weight:700}
+#cartBtn.pulse{background:#e8c476;color:#14151a}
 .add{width:100%;border:none;border-radius:8px;padding:8px;background:#e8c476;color:#14151a;
  font-family:inherit;font-size:13px;cursor:pointer}
 .view{display:none;padding:12px}
@@ -56,7 +58,7 @@ input,textarea{width:100%;padding:11px;border-radius:10px;border:1px solid #2a2c
 </head>
 <body>
 <header><span>✨ عالی‌جناب دکور</span>
-<button id="cartBtn" onclick="showCart()">🛒 سبد: <span id="cartCount">۰</span></button></header>
+<button type="button" id="cartBtn" data-act="cart">🛒 سبد: <span id="cartCount">۰</span></button></header>
 
 <div id="shopView">
  <div class="layout">
@@ -82,21 +84,29 @@ const cart = {}; // id -> qty
 function cartQty(){ return Object.values(cart).reduce((a,b)=>a+b,0); }
 function cartTotal(){ return Object.entries(cart).reduce((s,[id,q])=>s+byId(id).price*q,0); }
 function syncBadge(){ document.getElementById("cartCount").textContent = fa(cartQty()); }
-function addToCart(id){ cart[id] = Math.min(99,(cart[id]||0)+1); syncBadge(); }
+function addToCart(id, btn){
+  cart[id] = Math.min(99,(cart[id]||0)+1); syncBadge();
+  const cb = document.getElementById("cartBtn");
+  cb.classList.add("pulse"); setTimeout(()=>cb.classList.remove("pulse"), 700);
+  if (btn) { const old = btn.textContent; btn.textContent = "اضافه شد ✓";
+    btn.classList.add("added");
+    setTimeout(()=>{ btn.textContent = old; btn.classList.remove("added"); }, 1200); }
+  if (tg && tg.HapticFeedback) { try { tg.HapticFeedback.notificationOccurred("success"); } catch(e){} }
+}
 
 function renderCats(){
   const all = [{id:"all",name:"همه",emoji:"✨"}].concat(CATS);
   document.getElementById("cats").innerHTML = all.map(c =>
-    `<button class="${sel===c.id?"sel":""}" onclick="sel='${c.id}';renderCats();renderGrid()">${c.emoji}<br>${c.name}</button>`).join("");
+    `<button type="button" class="${sel===c.id?"sel":""}" data-cat="${c.id}">${c.emoji}<br>${c.name}</button>`).join("");
 }
 function renderGrid(){
   const items = PRODUCTS.filter(p => sel==="all" || p.category===sel);
   document.getElementById("grid").innerHTML = items.map(p => `
-   <div class="card" onclick="showDetail('${p.id}')">
+   <div class="card" data-detail="${p.id}">
     <img loading="lazy" src="${p.photos[0]}" alt="">
     <div class="b"><div class="n">${p.name}</div>
      <div class="price">${fa(p.price)} تومان</div>
-     <button class="add" onclick="event.stopPropagation();addToCart('${p.id}')">افزودن به سبد</button>
+     <button type="button" class="add" data-add="${p.id}">افزودن به سبد</button>
     </div></div>`).join("");
 }
 function showOnly(id){
@@ -108,12 +118,12 @@ function showShop(){ showOnly("shopView"); }
 function showDetail(id){
   const p = byId(id);
   document.getElementById("detailView").innerHTML = `
-   <button class="back" onclick="showShop()">→ بازگشت</button>
+   <button type="button" class="back" data-act="shop">→ بازگشت</button>
    <div class="gallery">${p.photos.map(u=>`<img loading="lazy" src="${u}" alt="">`).join("")}</div>
    <div class="dots">● ○ ○ &nbsp; برای دیدن عکس‌های دیگر ورق بزنید</div>
    <h2>${p.name}</h2><div class="desc">${p.description}</div>
    <div class="price" style="font-size:16px">${fa(p.price)} تومان</div>
-   <button class="submit" onclick="addToCart('${p.id}');showCart()">افزودن به سبد و مشاهده سبد</button>`;
+   <button type="button" class="submit" data-addcart="${p.id}">افزودن به سبد و مشاهده سبد</button>`;
   document.getElementById("detailView").className = "view on";
   showOnly("detailView");
 }
@@ -123,7 +133,7 @@ function setQty(id,q){
 }
 function showCart(){
   const ids = Object.keys(cart);
-  let html = `<button class="back" onclick="showShop()">→ ادامه خرید</button><h2>سبد خرید</h2>`;
+  let html = `<button type="button" class="back" data-act="shop">→ ادامه خرید</button><h2>سبد خرید</h2>`;
   if (!ids.length) {
     html += `<div class="empty">سبد خرید خالی است.</div>`;
   } else {
@@ -131,17 +141,17 @@ function showCart(){
      <div class="row"><img loading="lazy" src="${p.photos[0]}" alt="">
       <div class="info"><div>${p.name}</div>
        <div class="price">${fa(p.price*cart[id])} تومان</div>
-       <button class="rm" onclick="setQty('${id}',0)">حذف</button></div>
-      <div class="qty"><button onclick="setQty('${id}',${cart[id]+1})">+</button>
+       <button type="button" class="rm" data-qty="${id}|0">حذف</button></div>
+      <div class="qty"><button type="button" data-qty="${id}|${cart[id]+1}">+</button>
        <span>${fa(cart[id])}</span>
-       <button onclick="setQty('${id}',${cart[id]-1})">−</button></div>
+       <button type="button" data-qty="${id}|${cart[id]-1}">−</button></div>
      </div>`; }).join("");
     html += `<div class="total">جمع کل: ${fa(cartTotal())} تومان</div>
      <label>نام و نام خانوادگی</label><input id="fName" autocomplete="name">
      <label>شماره موبایل</label><input id="fPhone" inputmode="tel" placeholder="۰۹۱۲...">
      <label>آدرس</label><textarea id="fAddr" rows="3"></textarea>
      <div class="err" id="fErr"></div>
-     <button class="submit" onclick="submitOrder()">ثبت سفارش</button>`;
+     <button type="button" class="submit" data-act="submit">ثبت سفارش</button>`;
   }
   const v = document.getElementById("cartView");
   v.innerHTML = html; v.className = "view on"; showOnly("cartView");
@@ -175,9 +185,26 @@ function submitOrder(){
   v.innerHTML = `<div class="ok"><h2>✅ سفارش ثبت شد (حالت آزمایشی)</h2>
    <div>${lines}</div><div class="total">جمع کل: ${fa(total)} تومان</div>
    <div>${name} — ${fa(Number(phone))}</div>
-   <button class="back" onclick="showShop()">بازگشت به فروشگاه</button></div>`;
+   <button type="button" class="back" data-act="shop">بازگشت به فروشگاه</button></div>`;
   v.className = "view on"; showOnly("doneView");
 }
+document.addEventListener("click", function(e){
+  const t = e.target;
+  const add = t.closest("[data-add]");
+  if (add) { e.stopPropagation(); addToCart(add.getAttribute("data-add"), add); return; }
+  const ac = t.closest("[data-addcart]");
+  if (ac) { addToCart(ac.getAttribute("data-addcart"), ac); showCart(); return; }
+  const cat = t.closest("[data-cat]");
+  if (cat) { sel = cat.getAttribute("data-cat"); renderCats(); renderGrid(); return; }
+  const q = t.closest("[data-qty]");
+  if (q) { const parts = q.getAttribute("data-qty").split("|"); setQty(parts[0], parseInt(parts[1],10)); return; }
+  const act = t.closest("[data-act]");
+  if (act) { const a = act.getAttribute("data-act");
+    if (a==="cart") showCart(); else if (a==="shop") showShop(); else if (a==="submit") submitOrder();
+    return; }
+  const card = t.closest("[data-detail]");
+  if (card) showDetail(card.getAttribute("data-detail"));
+});
 renderCats(); renderGrid(); syncBadge();
 </script>
 </body>
