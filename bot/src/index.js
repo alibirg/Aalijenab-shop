@@ -170,6 +170,65 @@ function tehranDateString(now = new Date()) {
 }
 function clone(x) { return JSON.parse(JSON.stringify(x)); }
 
+// ----- scheduling windows (announcement + discount codes) -----
+// starts_at/ends_at are ISO UTC strings or null (= no bound). Legacy
+// records without a window are always active.
+export function inWindow(startsAt, endsAt, nowMs = Date.now()) {
+  const start = startsAt ? Date.parse(startsAt) : null;
+  const end = endsAt ? Date.parse(endsAt) : null;
+  if (Number.isFinite(start) && nowMs < start) return false;
+  if (Number.isFinite(end) && nowMs >= end) return false;
+  return true;
+}
+export function windowStatus(startsAt, endsAt, nowMs = Date.now()) {
+  const start = startsAt ? Date.parse(startsAt) : null;
+  const end = endsAt ? Date.parse(endsAt) : null;
+  if (Number.isFinite(start) && nowMs < start) return "scheduled";
+  if (Number.isFinite(end) && nowMs >= end) return "expired";
+  return "active";
+}
+export function formatTehran(iso) {
+  if (!iso) return "";
+  try {
+    return new Intl.DateTimeFormat("fa-IR", {
+      timeZone: "Asia/Tehran", dateStyle: "medium", timeStyle: "short",
+    }).format(new Date(iso));
+  } catch { return String(iso); }
+}
+export function windowText(startsAt, endsAt, nowMs = Date.now()) {
+  const status = windowStatus(startsAt, endsAt, nowMs);
+  const label = status === "scheduled" ? "⏳ زمان‌بندی‌شده"
+    : status === "expired" ? "⌛ منقضی‌شده" : "✅ فعال";
+  const parts = [label];
+  if (startsAt) parts.push(`از ${formatTehran(startsAt)}`);
+  if (endsAt) parts.push(`تا ${formatTehran(endsAt)}`);
+  if (!startsAt && !endsAt) parts.push("بدون محدودیت زمانی");
+  return parts.join(" | ");
+}
+// Parse "YYYY-MM-DD HH:mm" (or date only) as Asia/Tehran wall time.
+// Iran has no DST (fixed UTC+3:30), so conversion is exact.
+export function parseTehranDateTime(text) {
+  const t = toEnDigits(String(text || "")).trim()
+    .replace(/\//g, "-").replace("T", " ");
+  const m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?$/);
+  if (!m) return null;
+  const [y, mo, d, h, mi] = [m[1], m[2], m[3], m[4] || 0, m[5] || 0]
+    .map((x) => parseInt(x, 10));
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
+  const utc = Date.UTC(y, mo - 1, d, h, mi) - (3 * 60 + 30) * 60 * 1000;
+  // Reject overflow dates like 2026-02-31.
+  const back = new Date(utc + (3 * 60 + 30) * 60 * 1000);
+  if (back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1
+      || back.getUTCDate() !== d) return null;
+  return new Date(utc).toISOString();
+}
+export function tomorrowTehranStartIso(nowMs = Date.now()) {
+  const today = tehranDateString(new Date(nowMs)); // YYYY-MM-DD in Tehran
+  const [y, mo, d] = today.split("-").map((x) => parseInt(x, 10));
+  const tomorrowUtc = Date.UTC(y, mo - 1, d + 1) - (3 * 60 + 30) * 60 * 1000;
+  return new Date(tomorrowUtc).toISOString();
+}
+
 // ---------- KV store ----------
 // Keys: catalog, settings, announcement, reviews, orders, state.
 // Everything is loaded once per request and dirty keys are written back
@@ -342,12 +401,18 @@ export class ShopBot {
     return ids;
   }
   product(id) { return (this.store.catalog.products || []).find((p) => p.id === id) || null; }
-  announcement() {
+  announcementRaw() {
     const a = this.store.data.announcement;
-    return a && a.active && a.text ? String(a.text) : null;
+    return a && a.text ? a : null;
   }
-  saveAnnouncement(text) {
-    this.store.data.announcement = { text, active: Boolean(text) };
+  announcement(nowMs = Date.now()) {
+    const a = this.announcementRaw();
+    if (!a || !a.active) return null;
+    return inWindow(a.starts_at, a.ends_at, nowMs) ? String(a.text) : null;
+  }
+  saveAnnouncement(text, startsAt = null, endsAt = null) {
+    this.store.data.announcement = { text, active: Boolean(text),
+      starts_at: startsAt || null, ends_at: endsAt || null };
     this.store.touch("announcement");
   }
   cleanSettings() {
@@ -381,14 +446,78 @@ export class ShopBot {
     const [cost, threshold] = this.shippingSettings();
     return cost <= 0 || threshold <= 0 || total >= threshold ? 0 : cost;
   }
-  discountCodes() {
-    const codes = { ...DEFAULT_DISCOUNT_CODES };
-    for (const [code, pct] of Object.entries(this.store.catalog.discount_codes || {})) {
-      if (typeof pct === "number" && pct > 0 && pct <= 90) {
-        codes[String(code).trim().toUpperCase()] = pct;
+  // All codes incl. scheduled/expired, normalized:
+  // legacy number value -> {percent, starts_at:null, ends_at:null}.
+  discountEntries() {
+    const entries = {};
+    for (const [code, pct] of Object.entries(DEFAULT_DISCOUNT_CODES)) {
+      entries[code] = { percent: pct, starts_at: null, ends_at: null };
+    }
+    for (const [code, value] of Object.entries(this.store.catalog.discount_codes || {})) {
+      const key = String(code).trim().toUpperCase();
+      if (typeof value === "number" && value > 0 && value <= 90) {
+        entries[key] = { percent: value, starts_at: null, ends_at: null };
+      } else if (value && typeof value === "object"
+          && typeof value.percent === "number"
+          && value.percent > 0 && value.percent <= 90) {
+        entries[key] = { percent: value.percent,
+          starts_at: value.starts_at || null,
+          ends_at: value.ends_at || null };
       }
     }
+    return entries;
+  }
+  // Only codes valid right now (checkout enforcement).
+  discountCodes(nowMs = Date.now()) {
+    const codes = {};
+    for (const [code, e] of Object.entries(this.discountEntries())) {
+      if (inWindow(e.starts_at, e.ends_at, nowMs)) codes[code] = e.percent;
+    }
     return codes;
+  }
+  async askScheduleStart(chatId, flow) {
+    flow.step = "schedule_start";
+    await this.send(chatId,
+      "🗓 از کی فعال شود؟",
+      [[{ text: "▶️ از الان", callback_data: "adm:sched:start:now" },
+        { text: "🌅 از فردا", callback_data: "adm:sched:start:tomorrow" }],
+       [{ text: "📅 تاریخ و ساعت دلخواه", callback_data: "adm:sched:start:custom" }],
+       ShopBot.CANCEL_ROW]);
+  }
+  async askScheduleDuration(chatId, flow) {
+    flow.step = "schedule_duration";
+    await this.send(chatId,
+      "🗓 تا کی فعال بماند؟",
+      [[{ text: "۱ روز", callback_data: "adm:sched:dur:1" },
+        { text: "۲ روز", callback_data: "adm:sched:dur:2" },
+        { text: "۷ روز", callback_data: "adm:sched:dur:7" }],
+       [{ text: "♾ بدون پایان", callback_data: "adm:sched:dur:0" },
+        { text: "📅 تاریخ پایان دلخواه", callback_data: "adm:sched:dur:custom" }],
+       ShopBot.CANCEL_ROW]);
+  }
+  async finishScheduled(chatId, flow, endsAt) {
+    const data = flow.data;
+    const startsAt = data.starts_at || null;
+    this.setFlow(chatId, null);
+    if (flow.type === "announce") {
+      this.saveAnnouncement(data.text, startsAt, endsAt);
+      await this.send(chatId,
+        `📣 اعلان ثبت شد:\n${data.text}\n🗓 ${windowText(startsAt, endsAt)}\n` +
+        "در بازه فعال، بالای پیام خوش‌آمد و در فروشگاه دیده می‌شود و بعدش خودکار برداشته می‌شود.",
+        [[{ text: "📢 انتشار در کانال", callback_data: "adm:ann_post" }],
+         [{ text: "🛠 پنل مدیریت", callback_data: "adm:menu" }]]);
+    } else if (flow.type === "discount") {
+      const catalog = this.store.catalog;
+      catalog.discount_codes ||= {};
+      catalog.discount_codes[data.code] = { percent: data.percent,
+        starts_at: startsAt, ends_at: endsAt };
+      this.store.touch("catalog");
+      await this.send(chatId,
+        `🎟 کد تخفیف ${data.code} با ٪${faNum(data.percent)} تخفیف ساخته شد ✅\n` +
+        `🗓 ${windowText(startsAt, endsAt)}\n` +
+        "اعتبارسنجی سمت ربات در همین بازه انجام می‌شود؛ کد جدید در صفحه فروشگاه پس از به‌روزرسانی بعدی مینی‌اپ هم قابل اعمال است.",
+        [[{ text: "🛠 پنل مدیریت", callback_data: "adm:menu" }]]);
+    }
   }
   productReviews(product) {
     const all = [...(product.reviews || []).filter((r) => r && typeof r === "object"),
@@ -927,6 +1056,12 @@ export class ShopBot {
              && rawCode.trim().toUpperCase() in this.discountCodes()) {
       discountCode = rawCode.trim().toUpperCase();
       discountPct = this.discountCodes()[discountCode];
+    } else if (typeof rawCode === "string"
+        && this.discountEntries()[rawCode.trim().toUpperCase()]) {
+      const e = this.discountEntries()[rawCode.trim().toUpperCase()];
+      return fail(windowStatus(e.starts_at, e.ends_at) === "scheduled"
+        ? "این کد تخفیف هنوز فعال نشده است؛ بدون کد یا با کد دیگری سفارش دهید."
+        : "این کد تخفیف منقضی شده است؛ بدون کد یا با کد دیگری سفارش دهید.");
     } else return fail("کد تخفیف معتبر نیست.");
     let paymentMethod = "card";
     const rawPayment = data.payment_method;
@@ -1382,7 +1517,7 @@ export class ShopBot {
     }
     const products = this.store.catalog.products || [];
     const low = products.filter((p) => stockOf(p) !== null && stockOf(p) <= 3);
-    const codes = this.discountCodes();
+    const codes = this.discountEntries();
     const vs = this.visitorStats();
     const lines = ["📊 آمار فروشگاه", "",
       "👥 بازدیدکننده‌ها و کاربران ربات:",
@@ -1404,7 +1539,8 @@ export class ShopBot {
     else lines.push("• ندارد");
     lines.push("", "🎟 کدهای تخفیف:");
     const codeEntries = Object.entries(codes).sort();
-    if (codeEntries.length) lines.push(...codeEntries.map(([c, pct]) => `• ${c}: ٪${faNum(pct)}`));
+    if (codeEntries.length) lines.push(...codeEntries.map(([c, e]) =>
+      `• ${c}: ٪${faNum(e.percent)} — ${windowText(e.starts_at, e.ends_at)}`));
     else lines.push("• ندارد");
     await this.send(chatId, lines.join("\n"),
       [[{ text: "⬅️ پنل مدیریت", callback_data: "adm:menu" }]]);
@@ -1667,20 +1803,61 @@ export class ShopBot {
       if (flow && flow.step === "video") {
         await this.finishAddProduct(chatId, flow, flow.data.photo_file_id || null, null);
       }
+    } else if (action.startsWith("sched:")) {
+      const flow = this.adminFlow(chatId);
+      if (!flow || !["announce", "discount"].includes(flow.type)) {
+        await this.sendAdminMenu(chatId); return;
+      }
+      const [, kind, value] = action.split(":");
+      if (kind === "start" && flow.step === "schedule_start") {
+        if (value === "custom") {
+          flow.step = "schedule_start_custom";
+          await this.send(chatId,
+            "📅 تاریخ و ساعت شروع را به وقت تهران بفرستید، مثلاً:\n2026-12-31 09:00",
+            [ShopBot.CANCEL_ROW]);
+        } else {
+          flow.data.starts_at = value === "tomorrow"
+            ? tomorrowTehranStartIso() : null;
+          await this.askScheduleDuration(chatId, flow);
+        }
+      } else if (kind === "dur" && flow.step === "schedule_duration") {
+        if (value === "custom") {
+          flow.step = "schedule_end_custom";
+          await this.send(chatId,
+            "📅 تاریخ و ساعت پایان را به وقت تهران بفرستید، مثلاً:\n2027-01-02 23:59",
+            [ShopBot.CANCEL_ROW]);
+        } else {
+          const days = parseInt(value, 10) || 0;
+          const base = flow.data.starts_at
+            ? Date.parse(flow.data.starts_at) : Date.now();
+          const endsAt = days > 0
+            ? new Date(base + days * 24 * 3600 * 1000).toISOString() : null;
+          await this.finishScheduled(chatId, flow, endsAt);
+        }
+      }
     } else if (action === "discount") {
       this.setFlow(chatId, { type: "discount", step: "code", data: {} });
-      await this.send(chatId, "🎟 کد تخفیف را بفرستید (مثلاً FEST15):",
+      const existing = Object.entries(this.discountEntries()).sort()
+        .map(([c, e]) => `• ${c}: ٪${faNum(e.percent)} — ${windowText(e.starts_at, e.ends_at)}`)
+        .join("\n");
+      await this.send(chatId,
+        "🎟 کدهای تخفیف فعلی:\n" + (existing || "• ندارد") +
+        "\n\nکد تخفیف جدید را بفرستید (مثلاً FEST15):",
         [ShopBot.CANCEL_ROW]);
     } else if (action === "announce") {
-      const ann = this.announcement();
+      const raw = this.announcementRaw();
       const rows = [[{ text: "✍️ اعلان جدید", callback_data: "adm:ann_new" }]];
-      if (ann) {
-        rows.push([{ text: "📢 انتشار در کانال", callback_data: "adm:ann_post" }]);
+      if (raw) {
+        if (this.announcement()) {
+          rows.push([{ text: "📢 انتشار در کانال", callback_data: "adm:ann_post" }]);
+        }
         rows.push([{ text: "🗑 حذف اعلان", callback_data: "adm:ann_clear" }]);
       }
       rows.push([{ text: "⬅️ پنل مدیریت", callback_data: "adm:menu" }]);
       await this.send(chatId,
-        "📣 اعلان/جشنواره\n" + (ann ? `اعلان فعال: ${ann}` : "اعلان فعالی نیست."), rows);
+        "📣 اعلان/جشنواره\n" + (raw
+          ? `اعلان: ${raw.text}\n🗓 ${windowText(raw.starts_at, raw.ends_at)}`
+          : "اعلانی ثبت نشده است."), rows);
     } else if (action === "ann_new") {
       this.setFlow(chatId, { type: "announce", step: "text", data: {} });
       await this.send(chatId,
@@ -1842,12 +2019,37 @@ export class ShopBot {
       return true;
     }
     if (flow.type === "announce" && step === "text") {
-      this.saveAnnouncement(text);
-      this.setFlow(chatId, null);
-      await this.send(chatId,
-        `📣 اعلان فعال شد:\n${text}\n\nاز این به بعد بالای پیام خوش‌آمد مشتری‌ها دیده می‌شود.`,
-        [[{ text: "📢 انتشار در کانال", callback_data: "adm:ann_post" }],
-         [{ text: "🛠 پنل مدیریت", callback_data: "adm:menu" }]]);
+      data.text = text;
+      await this.askScheduleStart(chatId, flow);
+      return true;
+    }
+    if ((flow.type === "announce" || flow.type === "discount")
+        && (step === "schedule_start_custom" || step === "schedule_end_custom")) {
+      const iso = parseTehranDateTime(text);
+      if (!iso) {
+        await this.send(chatId,
+          "📅 قالب تاریخ درست نیست؛ مثلاً بفرستید:\n2026-12-31 09:00",
+          [ShopBot.CANCEL_ROW]);
+        return true;
+      }
+      if (step === "schedule_start_custom") {
+        data.starts_at = iso;
+        await this.askScheduleDuration(chatId, flow);
+      } else {
+        const startMs = data.starts_at ? Date.parse(data.starts_at) : Date.now();
+        if (Date.parse(iso) <= startMs) {
+          await this.send(chatId,
+            "⚠️ تاریخ پایان باید بعد از شروع باشد؛ دوباره بفرستید:",
+            [ShopBot.CANCEL_ROW]);
+          return true;
+        }
+        await this.finishScheduled(chatId, flow, iso);
+      }
+      return true;
+    }
+    if ((flow.type === "announce" || flow.type === "discount")
+        && (step === "schedule_start" || step === "schedule_duration")) {
+      await this.send(chatId, "🗓 زمان‌بندی را با دکمه‌ها انتخاب کنید.");
       return true;
     }
     if (flow.type === "settings") {
@@ -1942,13 +2144,8 @@ export class ShopBot {
             [ShopBot.CANCEL_ROW]);
           return true;
         }
-        catalog.discount_codes ||= {};
-        catalog.discount_codes[data.code] = pct;
-        this.store.touch("catalog");
-        this.setFlow(chatId, null);
-        await this.send(chatId,
-          `🎟 کد تخفیف ${data.code} با ٪${faNum(pct)} تخفیف ساخته شد ✅\nدر سبد خرید فروشگاه قابل استفاده است (پس از به‌روزرسانی بعدی مینی‌اپ در صفحه فروشگاه هم اعمال می‌شود؛ اعتبارسنجی سمت ربات همین حالا فعال است).`,
-          [[{ text: "🛠 پنل مدیریت", callback_data: "adm:menu" }]]);
+        data.percent = pct;
+        await this.askScheduleStart(chatId, flow);
         return true;
       }
     }
@@ -2432,7 +2629,9 @@ export function publicCatalog(store, origin = "") {
        .map((r) => ({ name: r.name || "مشتری", stars: r.stars, text: r.text || "" })),
       };
     }),
-    announcement: store.data.announcement?.active
+    announcement: (store.data.announcement?.active
+        && inWindow(store.data.announcement.starts_at,
+                    store.data.announcement.ends_at))
       ? store.data.announcement.text || null : null,
     updated_at: new Date().toISOString(),
   };
