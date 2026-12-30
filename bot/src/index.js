@@ -1393,6 +1393,7 @@ export class ShopBot {
       [{ text: "📢 پیام همگانی", callback_data: "adm:broadcast" }],
       [{ text: "⚙️ تنظیمات فروشگاه", callback_data: "adm:settings" }],
       [{ text: "📦 سفارش‌ها", callback_data: "adm:orders" }],
+      [{ text: "🧹 شروع تازه (پاک‌سازی نمونه‌ها)", callback_data: "adm:reset" }],
       [{ text: "⬅️ بازگشت", callback_data: "home" }],
     ]);
   }
@@ -1596,6 +1597,30 @@ export class ShopBot {
       [[{ text: "🛠 پنل مدیریت", callback_data: "adm:menu" }]]);
   }
 
+  // Clean handover: wipe sample products/orders/stats/etc, keep
+  // categories (+subcategories), shop settings and admins.
+  resetShop() {
+    const catalog = this.store.catalog;
+    const counts = {
+      products: (catalog.products || []).length,
+      orders: this.store.orders.length,
+      categories: (catalog.categories || []).length,
+    };
+    catalog.products = [];
+    catalog.discount_codes = {};
+    delete catalog._stock_ledger;
+    this.store.data.orders = [];
+    this.store.data.reviews = [];
+    this.store.data.announcement = { text: "", active: false };
+    const st = this.store.state;
+    st.chats = {};
+    st.outbox = [];
+    st.support_map = {};
+    // seen_updates kept so old updates are not replayed.
+    for (const k of ["catalog", "orders", "reviews", "announcement", "state"])
+      this.store.touch(k);
+    return counts;
+  }
   async handleAdminCallback(callback, chatId, data) {
     if (!this.isAdmin(chatId)) {
       await this.answerCallback(callback.id, "فقط مدیر فروشگاه به پنل دسترسی دارد.");
@@ -1923,6 +1948,44 @@ export class ShopBot {
       });
       await this.send(chatId, "📦 آخرین سفارش‌ها\n\n" + blocks.join("\n\n"),
         [[{ text: "⬅️ پنل مدیریت", callback_data: "adm:menu" }]]);
+    } else if (action === "reset") {
+      this.setFlow(chatId, { type: "reset", step: "confirm1", data: {} });
+      await this.send(chatId,
+        "🧹 شروع تازه — پاک‌سازی نمونه‌ها\n\n" +
+        `حذف می‌شوند: ${faNum((catalog.products || []).length)} محصول، ` +
+        `${faNum(this.store.orders.length)} سفارش، آمار و کاربران، نظرات، ` +
+        "کدهای تخفیف، اعلان و سبدهای رهاشده.\n" +
+        `می‌مانند: دسته‌ها و زیر‌دسته‌ها (${faNum((catalog.categories || []).length)} دسته)، ` +
+        "تنظیمات فروشگاه و مدیرها.\n\nاین کار قابل برگشت نیست. ادامه می‌دهید؟",
+        [[{ text: "⚠️ بله، ادامه بده", callback_data: "adm:reset1" }],
+         [{ text: "❌ نه، برگرد", callback_data: "adm:menu" }]]);
+    } else if (action === "reset1") {
+      const flow = this.adminFlow(chatId);
+      if (!flow || flow.type !== "reset" || flow.step !== "confirm1") {
+        await this.send(chatId, "پاک‌سازی فعالی نیست؛ از پنل مدیریت شروع کنید.");
+        return;
+      }
+      this.setFlow(chatId, { type: "reset", step: "confirm2", data: {} });
+      await this.send(chatId,
+        "⚠️ تأیید نهایی\nهمه محصولات، سفارش‌ها و آمار برای همیشه پاک می‌شوند " +
+        "و فروشگاه خام تحویل داده می‌شود. مطمئنید؟",
+        [[{ text: "🧹 بله، همه را پاک کن", callback_data: "adm:resetok" }],
+         [{ text: "❌ نه، برگرد", callback_data: "adm:menu" }]]);
+    } else if (action === "resetok") {
+      const flow = this.adminFlow(chatId);
+      if (!flow || flow.type !== "reset" || flow.step !== "confirm2") {
+        await this.send(chatId, "پاک‌سازی فعالی نیست؛ از پنل مدیریت شروع کنید.");
+        return;
+      }
+      this.setFlow(chatId, null); // clear first: no double reset
+      const counts = this.resetShop();
+      await this.send(chatId,
+        "🧹 فروشگاه خام شد ✅\n" +
+        `${faNum(counts.products)} محصول و ${faNum(counts.orders)} سفارش پاک شد؛ ` +
+        `آمار، نظرات، کدهای تخفیف و اعلان هم پاک شدند.\n` +
+        `${faNum(counts.categories)} دسته و زیر‌دسته ماند تا محصول‌های واقعی اضافه شوند.`,
+        [[{ text: "➕ افزودن محصول", callback_data: "adm:add" }],
+         [{ text: "🛠 پنل مدیریت", callback_data: "adm:menu" }]]);
     } else if (action.startsWith("postprod:")) {
       const prod = this.product(action.slice(9));
       if (!prod) { await this.send(chatId, "محصول پیدا نشد."); return; }
