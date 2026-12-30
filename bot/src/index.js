@@ -632,12 +632,30 @@ export class ShopBot {
         [[{ text: "🛒 سبد خرید", callback_data: "cart" }]]);
       return;
     }
-    this.chatState(chatId).checkout = { step: "name", data: {} };
+    const existing = this.chatState(chatId).checkout;
+    if (existing && existing.step && existing.step !== "name") {
+      // Resume an abandoned checkout where it left off (reminder button).
+      existing.updated_at = new Date().toISOString();
+      existing.reminder_sent = false;
+      const prompts = {
+        phone: "ادامه ثبت سفارش 🌹 شماره موبایل‌تان را بفرستید (مثلاً ۰۹۱۲…).\nبرای لغو: /cancel",
+        address: "ادامه ثبت سفارش 🌹 آدرس کامل برای ارسال را بفرستید.\nبرای لغو: /cancel",
+      };
+      if (existing.step === "payment") await this.sendPaymentPrompt(chatId);
+      else await this.send(chatId, prompts[existing.step]
+        || "برای ثبت سفارش، نام و نام خانوادگی‌تان را بفرستید.\nبرای لغو: /cancel");
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    this.chatState(chatId).checkout = { step: "name", data: {},
+      started_at: nowIso, updated_at: nowIso, reminder_sent: false };
     await this.send(chatId,
       "برای ثبت سفارش، نام و نام خانوادگی‌تان را بفرستید.\nبرای لغو: /cancel");
   }
   async handleCheckoutText(chatId, text) {
     const checkout = this.chatState(chatId).checkout;
+    checkout.updated_at = new Date().toISOString();
+    checkout.reminder_sent = false; // active again: a later abandon may remind once
     const { step, data } = checkout;
     if (step === "name") {
       if (text.length < 2) { await this.send(chatId, "نام را کامل بفرستید."); return; }
@@ -700,6 +718,53 @@ export class ShopBot {
       await this.send(chatId, "⚠️ سفارش ثبت نشد: موجودی یکی از کالاها کافی نیست.",
         [[{ text: "🛒 سبد خرید", callback_data: "cart" }]]);
     }
+  }
+
+  // ----- abandoned checkout reminder (called by Cron Trigger) -----
+  // One gentle reminder per abandoned in-bot checkout: checkout started,
+  // cart still has items, no activity for ABANDONED_AFTER_MS, not older
+  // than a week, never to admins. Completed/cancelled checkouts have
+  // checkout=null, so they are naturally excluded.
+  async sendAbandonedReminders(nowMs = Date.now()) {
+    const ABANDONED_AFTER_MS = 3 * 3600 * 1000;
+    const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+    let sent = 0;
+    for (const [raw, chat] of Object.entries(this.store.state.chats)) {
+      const chatId = parseInt(raw, 10);
+      if (!(chatId > 0) || this.isAdmin(chatId) || !chat?.checkout) continue;
+      if (chat.checkout.reminder_sent) continue;
+      const stamp = Date.parse(chat.checkout.updated_at
+        || chat.checkout.started_at || "");
+      if (!Number.isFinite(stamp)) {
+        // Legacy checkout without timestamps: start the clock now instead
+        // of reminding immediately.
+        chat.checkout.started_at = new Date(nowMs).toISOString();
+        chat.checkout.updated_at = chat.checkout.started_at;
+        this.store.touch("state");
+        continue;
+      }
+      const idle = nowMs - stamp;
+      if (idle < ABANDONED_AFTER_MS || idle > MAX_AGE_MS) continue;
+      const [items, total] = this.cartItems(chatId);
+      if (!items.length) continue;
+      const lines = items.map(([prod, qty]) =>
+        `• ${prod.name} × ${faNum(qty)}`).join("\n");
+      try {
+        await this.send(chatId,
+          `🛒 سبد خریدتان منتظر شماست!\n${lines}\n💰 جمع کالاها: ${faNum(total)} تومان\n` +
+          "ثبت سفارش نیمه‌کاره مانده؛ هر وقت آماده بودید ادامه دهید. 🌹",
+          [[{ text: "✅ ادامه ثبت سفارش", callback_data: "checkout" }],
+           [{ text: "🛍 مشاهده فروشگاه", web_app: { url: this.miniAppUrl } }],
+           [{ text: "🗑 خالی کردن سبد", callback_data: "clear" }]]);
+        chat.checkout.reminder_sent = true;
+        chat.checkout.reminder_at = new Date(nowMs).toISOString();
+        this.store.touch("state");
+        sent++;
+      } catch (err) {
+        console.error("abandoned reminder failed for", chatId, err);
+      }
+    }
+    return sent;
   }
 
   // ----- orders -----
@@ -2116,6 +2181,7 @@ export class ShopBot {
       await this.answerCallback(callback.id); await this.sendCart(chatId);
     } else if (data === "clear") {
       this.chatState(chatId).cart = {};
+      this.chatState(chatId).checkout = null;
       await this.answerCallback(callback.id, "سبد خالی شد.");
       await this.sendCart(chatId);
     } else if (data === "checkout") {
@@ -2401,8 +2467,22 @@ export async function handleRequest(request, env, fetchImpl = (...args) => fetch
   return jsonResponse({ ok: false, error: "not found" }, 404);
 }
 
+export async function handleScheduled(env, fetchImpl = (...args) => fetch(...args),
+                                      nowMs = Date.now()) {
+  if (!env.BOT_TOKEN) return 0;
+  const store = await new Store(env.SHOP_KV).load();
+  const bot = new ShopBot(env, store, fetchImpl);
+  const sent = await bot.sendAbandonedReminders(nowMs);
+  await store.persist();
+  return sent;
+}
+
 export default {
   fetch(request, env) {
     return handleRequest(request, env);
+  },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(handleScheduled(env).catch((err) =>
+      console.error("scheduled failed:", err)));
   },
 };
