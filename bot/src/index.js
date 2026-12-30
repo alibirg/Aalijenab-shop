@@ -2271,8 +2271,11 @@ export async function handleRequest(request, env, fetchImpl = (...args) => fetch
       if (!fileRes || (fileRes.ok === false)) {
         return jsonResponse({ ok: false, error: "photo unavailable" }, 502);
       }
+      const upstreamType = fileRes.headers?.get?.("content-type") || "";
       const headers = {
-        "Content-Type": fileRes.headers?.get?.("content-type") || "image/jpeg",
+        "Content-Type": upstreamType.startsWith("image/") ? upstreamType
+          : (/\.png$/i.test(filePath) ? "image/png"
+             : /\.webp$/i.test(filePath) ? "image/webp" : "image/jpeg"),
         "Cache-Control": "public, max-age=86400",
         "Access-Control-Allow-Origin": "*",
       };
