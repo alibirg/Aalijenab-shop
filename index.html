@@ -599,7 +599,9 @@ function renderGrid(){
   if (!items.length) {
     document.getElementById("grid").innerHTML = (sel==="fav" && !normFa(query))
       ? `<div class="empty">❤️ هنوز محصولی به علاقه‌مندی‌ها اضافه نکرده‌اید.<br>روی قلب 🤍 هر محصول بزنید تا اینجا بیاید.</div>`
-      : `<div class="empty">محصولی پیدا نشد</div>`;
+      : (!PRODUCTS.length
+        ? `<div class="empty">🛍 هنوز محصولی اضافه نشده است.<br>به‌زودی محصول‌های جدید اینجا می‌آیند.</div>`
+        : `<div class="empty">محصولی پیدا نشد</div>`);
     return;
   }
   document.getElementById("grid").innerHTML = items.map(p => { const out = stockOf(p) <= 0; return `
@@ -1025,7 +1027,9 @@ function applyLiveCatalog(data){
         category: String(p.category || ""), photos,
         video_url: (typeof p.video_url === "string" && p.video_url) ? p.video_url : ""};
     });
-  if (!cats.length || !products.length) return false;
+  // A live catalog with 0 products is a clean shop, not a fetch failure:
+  // show it empty instead of falling back to embedded sample products.
+  if (!cats.length) return false;
   CATS = cats; PRODUCTS = products;
   if (typeof data.announcement === "string") ANNOUNCE = data.announcement.trim();
   else if (data.announcement === null) ANNOUNCE = "";
