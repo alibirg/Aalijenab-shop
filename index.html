@@ -310,6 +310,19 @@ input:focus,textarea:focus,#sortSelect:focus{outline:none;border-color:rgba(232,
 #subcats::-webkit-scrollbar{display:none}
 #subcats button{flex:none;border-radius:999px;padding:7px 14px;font-size:13px;background:linear-gradient(180deg,#2e323f,#23262f);color:#f3e9cf;border:1px solid rgba(232,196,118,.35);box-shadow:0 2px 0 #14151a}
 #subcats button.sel{background:linear-gradient(180deg,#f6dd9e,#e8c476 55%,#cfa14a);color:#17130a;font-weight:700}
+#cartReminder{display:none;margin:10px 12px 0;padding:12px 14px;border-radius:14px;background:linear-gradient(180deg,#2e2a1c,#241f14);border:1px solid rgba(232,196,118,.55);color:#f5ead2;font-size:14px}
+#cartReminder .crbtns{display:flex;gap:8px;margin-top:9px}
+#cartReminder button{border:none;border-radius:10px;padding:8px 14px;font-size:13px;background:linear-gradient(180deg,#f6dd9e,#e8c476 55%,#cfa14a);color:#17130a;font-weight:700}
+#cartReminder button.crclose{background:#262933;color:#f5ead2}
+.related{margin:22px 0 8px}
+.related h3{margin:0 0 10px;font-size:16px;color:#f3e9cf}
+.relrow{display:grid;grid-auto-flow:column;grid-auto-columns:140px;gap:10px;overflow-x:auto;padding-bottom:8px;scrollbar-width:none}
+.relrow::-webkit-scrollbar{display:none}
+.relcard{background:linear-gradient(180deg,#20222c,#1a1c24);border:1px solid rgba(255,255,255,.07);border-radius:14px;overflow:hidden;cursor:pointer}
+.relcard img{width:100%;height:100px;object-fit:cover;display:block}
+.relcard .b{padding:8px}
+.relcard .n{font-size:13px;min-height:34px}
+.relcard .price{font-size:13px}
 </style>
 </head>
 <body>
@@ -317,6 +330,7 @@ input:focus,textarea:focus,#sortSelect:focus{outline:none;border-color:rgba(232,
 <span class="headbtns"><button type="button" id="supportBtn" data-act="support">📞 پشتیبانی</button>
 <button type="button" id="cartBtn" data-act="cart">🛒 سبد: <span id="cartCount">۰</span></button></span></header>
 <div id="announceBanner" data-act="announce" role="button" aria-label="اعلان جشنواره"></div>
+<div id="cartReminder"></div>
 
 <div id="shopView">
  <div class="layout">
@@ -380,7 +394,54 @@ let sel = "all";
 let selSub = "all"; // subcategory filter within sel
 let query = "";
 let sortMode = "default"; // default | cheap | expensive | discount
-const cart = {}; // id -> qty
+const cart = {}; // id -> qty (persisted in localStorage)
+let cartSavedAt = 0, cartRemindedAt = 0;
+function loadCart(){
+  try { const raw = JSON.parse(localStorage.getItem("aalijenab_cart") || "null");
+    if (!raw || typeof raw !== "object") return;
+    const items = (raw.items && typeof raw.items === "object") ? raw.items : {};
+    Object.entries(items).forEach(([id,q]) => {
+      q = parseInt(q,10);
+      if (byId(id) && q > 0) cart[id] = Math.min(99, q); });
+    cartSavedAt = raw.updated_at || 0;
+    cartRemindedAt = raw.reminded_at || 0;
+  } catch(e){}
+}
+function saveCart(){
+  cartSavedAt = Date.now();
+  try { localStorage.setItem("aalijenab_cart", JSON.stringify(
+    {items: cart, updated_at: cartSavedAt, reminded_at: cartRemindedAt})); }
+  catch(e){}
+}
+function clearSavedCart(){
+  Object.keys(cart).forEach(id => delete cart[id]);
+  cartSavedAt = 0; cartRemindedAt = 0;
+  try { localStorage.removeItem("aalijenab_cart"); } catch(e){}
+  hideCartReminder();
+}
+function hideCartReminder(){
+  const el = document.getElementById("cartReminder");
+  if (el) { el.style.display = "none"; el.innerHTML = ""; }
+}
+// Gentle abandoned-cart banner: cart left >30 min ago, at most once a day.
+function maybeCartReminder(){
+  const el = document.getElementById("cartReminder");
+  if (!el) return;
+  const qty = cartQty();
+  const now = Date.now();
+  if (!qty || !cartSavedAt || now - cartSavedAt < 30*60*1000
+      || (cartRemindedAt && now - cartRemindedAt < 24*3600*1000)) {
+    hideCartReminder(); return;
+  }
+  cartRemindedAt = now;
+  try { localStorage.setItem("aalijenab_cart", JSON.stringify(
+    {items: cart, updated_at: cartSavedAt, reminded_at: cartRemindedAt})); }
+  catch(e){}
+  el.innerHTML = `🛒 سبدت منتظرته! ${fa(qty)} کالا تو سبد خریدت مونده.` +
+    `<div class="crbtns"><button type="button" data-act="cart">مشاهده سبد</button>` +
+    `<button type="button" class="crclose" data-act="cartReminderClose">بعداً</button></div>`;
+  el.style.display = "block";
+}
 let pinLat = null, pinLng = null, mapObj = null, marker = null;
 const formVals = {};
 let appliedCode = null, appliedPct = 0, discMsg = "", discOk = false;
@@ -469,7 +530,7 @@ function addToCart(id, btn){
       setTimeout(()=>{ btn.textContent = old; }, 1200); }
     return;
   }
-  cart[id] = Math.min(99, st, (cart[id]||0)+1); syncBadge();
+  cart[id] = Math.min(99, st, (cart[id]||0)+1); saveCart(); syncBadge();
   const cb = document.getElementById("cartBtn");
   cb.classList.add("pulse"); setTimeout(()=>cb.classList.remove("pulse"), 700);
   if (btn) { const old = btn.textContent; btn.textContent = "اضافه شد ✓";
@@ -588,6 +649,38 @@ function showSupport(){
   document.getElementById("supportView").className = "view on";
   showOnly("supportView");
 }
+function relatedProducts(p, limit){
+  limit = limit || 6;
+  const cat = CATS.find(c => c.id === p.category);
+  const parentId = cat && cat.parent_id ? cat.parent_id : null;
+  const tier = q => {
+    if (q.category === p.category) return 0;
+    const qc = CATS.find(c => c.id === q.category);
+    if (parentId && (q.category === parentId
+        || (qc && qc.parent_id === parentId))) return 1;
+    if (!parentId && qc && qc.parent_id === p.category) return 1;
+    return 2;
+  };
+  return PRODUCTS.filter(q => q.id !== p.id && tier(q) < 2)
+    .sort((a,b) => tier(a)-tier(b)
+      || (stockOf(a) <= 0) - (stockOf(b) <= 0)
+      || avgStars(b) - avgStars(a)
+      || discountPct(b) - discountPct(a))
+    .slice(0, limit);
+}
+function relatedHtml(p){
+  const rel = relatedProducts(p);
+  if (!rel.length) return "";
+  return `<div class="related"><h3>محصولات مرتبط</h3><div class="relrow">` +
+    rel.map(q => { const out = stockOf(q) <= 0; return `
+     <div class="relcard" data-detail="${esc(q.id)}">
+      <img loading="lazy" src="${q.photos[0] || PLACEHOLDER}" onerror="this.onerror=null;this.src=PLACEHOLDER" alt="">
+      <div class="b"><div class="n">${esc(q.name)}</div>
+       <div class="price">${priceHtml(q)}</div>
+       ${stockHtml(q)}
+       <button type="button" class="add" data-add="${esc(q.id)}"${out ? " disabled" : ""}>${out ? "ناموجود" : "افزودن به سبد"}</button>
+      </div></div>`; }).join("") + `</div></div>`;
+}
 function showDetail(id){
   const p = byId(id);
   document.getElementById("detailView").innerHTML = `
@@ -599,6 +692,7 @@ function showDetail(id){
    <div class="price" style="font-size:16px">${priceHtml(p)}</div>
    ${stockHtml(p)}
    <button type="button" class="submit" data-addcart="${p.id}"${stockOf(p) <= 0 ? " disabled" : ""}>${stockOf(p) <= 0 ? "ناموجود" : "افزودن به سبد و مشاهده سبد"}</button>
+   ${relatedHtml(p)}
    ${reviewsHtml(p)}`;
   document.getElementById("detailView").className = "view on";
   showOnly("detailView");
@@ -606,6 +700,7 @@ function showDetail(id){
 function setQty(id,q){
   const st = stockOf(byId(id));
   if (q<=0 || st<=0) delete cart[id]; else cart[id]=Math.min(99,st,q);
+  if (Object.keys(cart).length) saveCart(); else clearSavedCart();
   syncBadge(); showCart();
 }
 function saveForm(){ ["fName","fPhone","fAddr","fPostal","fDiscount"].forEach(id=>{ const el=document.getElementById(id); if(el) formVals[id]=el.value; });
@@ -751,6 +846,7 @@ function submitOrder(){
   const total = finalTotal();
   if (tg && tg.initData) {
     tg.sendData(JSON.stringify({type:"order", items, name, phone, address, total, postal_code: postal || null, lat: pinLat, lng: pinLng, discount_code: appliedCode, payment_method: payMethod}));
+    clearSavedCart(); syncBadge();
     tg.close();
     return;
   }
@@ -766,6 +862,7 @@ function submitOrder(){
    <div>${name} — ${fa(Number(phone))}</div>
    <button type="button" class="back" data-act="shop">بازگشت به فروشگاه</button></div>`;
   v.className = "view on"; showOnly("doneView");
+  clearSavedCart(); syncBadge();
 }
 document.addEventListener("pointerdown", function(){
   const p = document.getElementById("announcePopup");
@@ -791,7 +888,7 @@ document.addEventListener("click", function(e){
   const act = t.closest("[data-act]");
   if (act) { const a = act.getAttribute("data-act");
     if (a==="cart") showCart(); else if (a==="shop") showShop(); else if (a==="support") showSupport(); else if (a==="submit") submitOrder(); else if (a==="loc") myLocation(); else if (a==="applyDiscount") applyDiscount(false); else if (a==="announce") showAnnounce(); else if (a==="announceClose") closeAnnounce();
-    else if (a==="clearSearch") { query = ""; const si=document.getElementById("searchInput"); if(si){si.value=""; si.focus();} renderGrid(); }
+    else if (a==="cartReminderClose") hideCartReminder(); else if (a==="clearSearch") { query = ""; const si=document.getElementById("searchInput"); if(si){si.value=""; si.focus();} renderGrid(); }
     return; }
   const card = t.closest("[data-detail]");
   if (card) showDetail(card.getAttribute("data-detail"));
@@ -934,6 +1031,14 @@ function applyLiveCatalog(data){
     if (!p || stockOf(p) <= 0) delete cart[id];
     else cart[id] = Math.min(cart[id], stockOf(p)); });
   favs = favs.filter(id => byId(id)); saveFavs();
+  if (Object.keys(cart).length) {
+    const keepSavedAt = cartSavedAt; saveCart();
+    if (keepSavedAt) { cartSavedAt = keepSavedAt;
+      try { localStorage.setItem("aalijenab_cart", JSON.stringify(
+        {items: cart, updated_at: cartSavedAt, reminded_at: cartRemindedAt})); }
+      catch(e){} }
+  } else clearSavedCart();
+  maybeCartReminder();
   if (sel !== "all" && sel !== "fav" && !mainCats().some(c => c.id === sel)) { sel = "all"; selSub = "all"; }
   if (selSub !== "all" && !subCats(sel).some(c => c.id === selSub)) selSub = "all";
   renderCats(); renderGrid(); syncBadge(); initAnnounce();
@@ -950,7 +1055,7 @@ function loadLiveCatalog(){
     .catch(() => { /* offline/API down: embedded static catalog stays */ })
     .then(() => { if (timer) clearTimeout(timer); });
 }
-renderCats(); renderGrid(); syncBadge(); initAnnounce();
+loadCart(); renderCats(); renderGrid(); syncBadge(); initAnnounce(); maybeCartReminder();
 loadLiveCatalog();
 </script>
 </body>
