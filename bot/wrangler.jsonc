@@ -1,0 +1,20 @@
+{
+  // Aalijenab Decor shop bot — Cloudflare Workers webhook version.
+  // Before deploying: create a KV namespace in the Cloudflare dashboard
+  // (Storage & Databases > KV) and paste its id below, replacing the
+  // placeholder. Secrets (BOT_TOKEN, WEBHOOK_SECRET) are set in the
+  // dashboard / via `wrangler secret put`, never in this file.
+  "name": "aalijenab-shop-bot",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-30",
+  "workers_dev": true,
+  "kv_namespaces": [
+    {
+      "binding": "SHOP_KV",
+      "id": "PASTE_KV_NAMESPACE_ID_HERE"
+    }
+  ],
+  "vars": {
+    "MINI_APP_URL": "https://aalijenab-shop.ali-birg.workers.dev/"
+  }
+}
