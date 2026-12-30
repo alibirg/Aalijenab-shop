@@ -218,7 +218,7 @@ export class Store {
 
 // ---------- bot ----------
 export class ShopBot {
-  constructor(env, store, fetchImpl = fetch) {
+  constructor(env, store, fetchImpl = (...args) => fetch(...args)) {
     this.env = env;
     this.store = store;
     this.fetch = fetchImpl;
@@ -2135,7 +2135,7 @@ export function publicCatalog(store) {
   };
 }
 
-export async function handleRequest(request, env, fetchImpl = fetch) {
+export async function handleRequest(request, env, fetchImpl = (...args) => fetch(...args)) {
   const url = new URL(request.url);
 
   if (url.pathname === "/" && request.method === "GET") {
