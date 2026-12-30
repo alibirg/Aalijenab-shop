@@ -104,6 +104,7 @@ export function toEnDigits(text) {
 export function normalizeFa(text) {
   return String(text ?? "").toLowerCase()
     .replace(/ي/g, "ی").replace(/ك/g, "ک").replace(/ة/g, "ه")
+    .replace(/[آأإ]/g, "ا").replace(/ؤ/g, "و").replace(/ئ/g, "ی")
     .replace(/‌/g, " ")
     .replace(/[ً-ٰٟ]/g, "");
 }
@@ -1196,10 +1197,11 @@ export class ShopBot {
     }
     const pages = Math.ceil(products.length / PAGE);
     page = Math.max(0, Math.min(page, pages - 1));
-    const rows = products.slice(page * PAGE, (page + 1) * PAGE).map((p) => [{
+    const rows = [[{ text: "🔍 جستجوی محصول", callback_data: "adm:search" }]];
+    rows.push(...products.slice(page * PAGE, (page + 1) * PAGE).map((p) => [{
       text: `✏️ ${String(p.name || "").slice(0, 50)}`,
       callback_data: `adm:ep:${p.id}`,
-    }]);
+    }]));
     const nav = [];
     if (page > 0) nav.push({ text: "⬅️ قبلی", callback_data: `adm:edit:${page - 1}` });
     if (page < pages - 1) nav.push({ text: "بعدی ➡️", callback_data: `adm:edit:${page + 1}` });
@@ -1208,6 +1210,17 @@ export class ShopBot {
     await this.send(chatId,
       `✏️ ویرایش محصول\nمحصول را انتخاب کنید (صفحه ${faNum(page + 1)} از ${faNum(pages)}):`,
       rows);
+  }
+  searchProducts(query) {
+    const tokens = normalizeFa(query).split(/\s+/).filter(Boolean);
+    if (!tokens.length) return [];
+    return (this.store.catalog.products || []).filter((p) => {
+      const cat = this.category(p.category);
+      const parent = cat?.parent_id ? this.category(cat.parent_id) : null;
+      const haystack = normalizeFa(
+        `${p.name || ""} ${cat?.name || ""} ${parent?.name || ""}`);
+      return tokens.every((t) => haystack.includes(t));
+    });
   }
   async sendEditProduct(chatId, productId) {
     const prod = this.product(productId);
@@ -1225,6 +1238,8 @@ export class ShopBot {
        [{ text: "📦 تغییر موجودی", callback_data: `adm:ef:stock:${productId}` }],
        [{ text: "🏷 تغییر نام", callback_data: `adm:ef:name:${productId}` }],
        [{ text: "🗑 حذف محصول", callback_data: `adm:ef:del:${productId}` }],
+       [{ text: "📢 انتشار در کانال", callback_data: `adm:postprod:${productId}` }],
+       [{ text: "🔍 جستجوی محصول", callback_data: "adm:search" }],
        [{ text: "⬅️ فهرست محصولات", callback_data: "adm:edit" }],
        [{ text: "⬅️ پنل مدیریت", callback_data: "adm:menu" }]]);
   }
@@ -1399,6 +1414,12 @@ export class ShopBot {
       await this.send(chatId,
         `➕ افزودن محصول در دسته «${cat.name}» — قدم ۲ از ۶\nنام محصول را بفرستید:`,
         [ShopBot.CANCEL_ROW]);
+    } else if (action === "search") {
+      this.setFlow(chatId, { type: "product_search", step: "query", data: {} });
+      await this.send(chatId,
+        "🔍 جستجوی محصول\nبخشی از نام محصول یا دسته را بفرستید (مثلاً: آینه یا لوستر کریستالی):",
+        [[{ text: "⬅️ فهرست محصولات", callback_data: "adm:edit" }],
+         ShopBot.CANCEL_ROW]);
     } else if (action === "edit" || action.startsWith("edit:")) {
       this.setFlow(chatId, null);
       const page = action.startsWith("edit:")
@@ -1678,6 +1699,40 @@ export class ShopBot {
         `وضعیت سفارش ${orderId} به «ارسال شد» تغییر کرد ✅` +
         (code ? `\n📮 کد رهگیری: ${code}` : ""),
         ShopBot.adminOrderKeyboard(orderId));
+      return true;
+    }
+    if (flow.type === "product_search" && step === "query") {
+      const query = text.trim();
+      if (!query) {
+        await this.send(chatId, "بخشی از نام محصول را بفرستید:",
+          [[{ text: "⬅️ فهرست محصولات", callback_data: "adm:edit" }],
+           ShopBot.CANCEL_ROW]);
+        return true;
+      }
+      const results = this.searchProducts(query);
+      if (!results.length) {
+        // Keep the flow so the admin can simply type another query.
+        await this.send(chatId,
+          `🔍 محصولی با «${query}» پیدا نشد.\nنام دیگری بفرستید، یا برگردید:`,
+          [[{ text: "⬅️ فهرست محصولات", callback_data: "adm:edit" }],
+           [{ text: "⬅️ پنل مدیریت", callback_data: "adm:menu" }]]);
+        return true;
+      }
+      this.setFlow(chatId, null);
+      const shown = results.slice(0, 20);
+      const rows = shown.map((p) => {
+        const cat = this.category(p.category);
+        return [{ text: `✏️ ${String(p.name || "").slice(0, 45)}${cat ? ` — ${cat.name}` : ""}`,
+                  callback_data: `adm:ep:${p.id}` }];
+      });
+      rows.push([{ text: "🔍 جستجوی دوباره", callback_data: "adm:search" }]);
+      rows.push([{ text: "⬅️ فهرست محصولات", callback_data: "adm:edit" }]);
+      rows.push([{ text: "⬅️ پنل مدیریت", callback_data: "adm:menu" }]);
+      await this.send(chatId,
+        `🔍 ${faNum(results.length)} محصول برای «${query}» پیدا شد` +
+        (results.length > shown.length
+          ? ` (فقط ${faNum(shown.length)} تای اول؛ جستجو را دقیق‌تر کنید)` : "") +
+        ":\nبرای ویرایش یا حذف، یکی را انتخاب کنید:", rows);
       return true;
     }
     if (flow.type === "announce" && step === "text") {
