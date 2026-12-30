@@ -512,6 +512,15 @@ export class ShopBot {
     keyboard.push([{ text: "🛒 سبد خرید", callback_data: "cart" },
                    { text: "⬅️ بازگشت", callback_data: `cat:${prod.category}` }]);
     const text = lines.join("\n");
+    if (prod.telegram_video_file_id) {
+      try {
+        await this.api("sendVideo", { chat_id: chatId,
+          video: prod.telegram_video_file_id, caption: text,
+          supports_streaming: true,
+          reply_markup: { inline_keyboard: keyboard } });
+        return;
+      } catch { /* fall through to photo */ }
+    }
     if (prod.telegram_file_id) {
       try {
         await this.api("sendPhoto", { chat_id: chatId, photo: prod.telegram_file_id,
@@ -1298,10 +1307,16 @@ export class ShopBot {
     }
     const stock = stockOf(prod);
     await this.send(chatId,
-      `✏️ ${prod.name || ""}\n💰 قیمت: ${priceText(prod)}\n📦 موجودی: ${stock === null ? "نامحدود" : faNum(stock)}`,
+      `✏️ ${prod.name || ""}\n💰 قیمت: ${priceText(prod)}\n📦 موجودی: ${stock === null ? "نامحدود" : faNum(stock)}` +
+      (prod.telegram_video_file_id ? "\n🎬 ویدیو دارد" : ""),
       [[{ text: "💰 تغییر قیمت", callback_data: `adm:ef:price:${productId}` }],
        [{ text: "📦 تغییر موجودی", callback_data: `adm:ef:stock:${productId}` }],
        [{ text: "🏷 تغییر نام", callback_data: `adm:ef:name:${productId}` }],
+       [{ text: prod.telegram_video_file_id ? "🎬 تغییر ویدیو" : "🎬 افزودن ویدیو",
+          callback_data: `adm:ef:video:${productId}` }],
+       ...(prod.telegram_video_file_id
+         ? [[{ text: "🗑 حذف ویدیو", callback_data: `adm:ef:delvideo:${productId}` }]]
+         : []),
        [{ text: "🗑 حذف محصول", callback_data: `adm:ef:del:${productId}` }],
        [{ text: "📢 انتشار در کانال", callback_data: `adm:postprod:${productId}` }],
        [{ text: "🔍 جستجوی محصول", callback_data: "adm:search" }],
@@ -1469,7 +1484,7 @@ export class ShopBot {
       rows.push(ShopBot.CANCEL_ROW);
       this.setFlow(chatId, { type: "add_product", step: "category", data: {} });
       await this.send(chatId,
-        "➕ افزودن محصول — قدم ۱ از ۶\nدسته محصول را انتخاب کنید:", rows);
+        "➕ افزودن محصول — قدم ۱ از ۷\nدسته محصول را انتخاب کنید:", rows);
     } else if (action.startsWith("addcat:")) {
       const categoryId = action.slice(7);
       const cat = this.category(categoryId);
@@ -1477,7 +1492,7 @@ export class ShopBot {
       this.setFlow(chatId, { type: "add_product", step: "name",
                              data: { category: categoryId } });
       await this.send(chatId,
-        `➕ افزودن محصول در دسته «${cat.name}» — قدم ۲ از ۶\nنام محصول را بفرستید:`,
+        `➕ افزودن محصول در دسته «${cat.name}» — قدم ۲ از ۷\nنام محصول را بفرستید:`,
         [ShopBot.CANCEL_ROW]);
     } else if (action === "search") {
       this.setFlow(chatId, { type: "product_search", step: "query", data: {} });
@@ -1498,8 +1513,24 @@ export class ShopBot {
       const field = parts[1] || "";
       const productId = parts.slice(2).join(":");
       const prod = this.product(productId);
-      if (!["price", "stock", "name", "del"].includes(field) || !prod) {
+      if (!["price", "stock", "name", "del", "video", "delvideo"].includes(field) || !prod) {
         await this.send(chatId, "محصول پیدا نشد."); return;
+      }
+      if (field === "delvideo") {
+        delete prod.telegram_video_file_id;
+        this.store.touch("catalog");
+        this.setFlow(chatId, null);
+        await this.send(chatId, `🎬 ویدیوی «${prod.name || ""}» حذف شد ✅`);
+        await this.sendEditProduct(chatId, productId);
+        return;
+      }
+      if (field === "video") {
+        this.setFlow(chatId, { type: "edit_product", step: "video",
+                               data: { product_id: productId } });
+        await this.send(chatId,
+          `🎬 ویدیوی کوتاه «${prod.name || ""}» را بفرستید (حداکثر ۲۰ مگابایت):`,
+          [ShopBot.CANCEL_ROW]);
+        return;
       }
       if (field === "del") {
         this.setFlow(chatId, null);
@@ -1605,7 +1636,7 @@ export class ShopBot {
       flow.data.category = categoryId;
       flow.step = "name";
       await this.send(chatId,
-        "➕ افزودن محصول — قدم ۲ از ۶\nنام محصول را بفرستید:", [ShopBot.CANCEL_ROW]);
+        "➕ افزودن محصول — قدم ۲ از ۷\nنام محصول را بفرستید:", [ShopBot.CANCEL_ROW]);
     } else if (action.startsWith("cat:")) {
       const flow = this.adminFlow(chatId);
       const categoryId = action.slice(4);
@@ -1627,10 +1658,15 @@ export class ShopBot {
       flow.data.category = categoryId;
       flow.step = "name";
       await this.send(chatId,
-        "➕ افزودن محصول — قدم ۲ از ۶\nنام محصول را بفرستید:", [ShopBot.CANCEL_ROW]);
+        "➕ افزودن محصول — قدم ۲ از ۷\nنام محصول را بفرستید:", [ShopBot.CANCEL_ROW]);
     } else if (action === "nophoto") {
       const flow = this.adminFlow(chatId);
-      if (flow && flow.step === "photo") await this.finishAddProduct(chatId, flow, null);
+      if (flow && flow.step === "photo") await this.askProductVideo(chatId, flow, null);
+    } else if (action === "novideo") {
+      const flow = this.adminFlow(chatId);
+      if (flow && flow.step === "video") {
+        await this.finishAddProduct(chatId, flow, flow.data.photo_file_id || null, null);
+      }
     } else if (action === "discount") {
       this.setFlow(chatId, { type: "discount", step: "code", data: {} });
       await this.send(chatId, "🎟 کد تخفیف را بفرستید (مثلاً FEST15):",
@@ -1718,8 +1754,13 @@ export class ShopBot {
         `💰 قیمت: ${priceText(prod)}`;
       const kb = [[{ text: "🛒 سفارش در ربات",
                      url: `https://t.me/AalijenabDecorbot?start=prod_${prod.id}` }]];
-      const photo = prod.telegram_file_id || prod.photo_url;
-      if (photo) {
+      if (prod.telegram_video_file_id) {
+        await this.api("sendVideo", { chat_id: CHANNEL_ID,
+          video: prod.telegram_video_file_id, caption,
+          supports_streaming: true,
+          reply_markup: { inline_keyboard: kb } });
+      } else if (prod.telegram_file_id || prod.photo_url) {
+        const photo = prod.telegram_file_id || prod.photo_url;
         await this.api("sendPhoto", { chat_id: CHANNEL_ID, photo, caption,
           reply_markup: { inline_keyboard: kb } });
       } else await this.send(CHANNEL_ID, caption, kb);
@@ -1969,7 +2010,12 @@ export class ShopBot {
         return true;
       }
       let done;
-      if (step === "price") {
+      if (step === "video") {
+        await this.send(chatId,
+          "🎬 ویدیوی کوتاه محصول را بفرستید (حداکثر ۲۰ مگابایت).",
+          [ShopBot.CANCEL_ROW]);
+        return true;
+      } else if (step === "price") {
         const price = parseIntFa(text);
         if (!price || price <= 0) {
           await this.send(chatId, "قیمت معتبر نیست؛ فقط عدد بفرستید:", [ShopBot.CANCEL_ROW]);
@@ -2010,7 +2056,7 @@ export class ShopBot {
         data.name = text;
         flow.step = "price";
         await this.send(chatId,
-          "➕ افزودن محصول — قدم ۳ از ۶\nقیمت به تومان را بفرستید (مثلاً ۵۰۰۰۰۰۰):",
+          "➕ افزودن محصول — قدم ۳ از ۷\nقیمت به تومان را بفرستید (مثلاً ۵۰۰۰۰۰۰):",
           [ShopBot.CANCEL_ROW]);
         return true;
       }
@@ -2023,7 +2069,7 @@ export class ShopBot {
         data.price_toman = price;
         flow.step = "stock";
         await this.send(chatId,
-          "➕ افزودن محصول — قدم ۴ از ۶\nموجودی (تعداد) را بفرستید:", [ShopBot.CANCEL_ROW]);
+          "➕ افزودن محصول — قدم ۴ از ۷\nموجودی (تعداد) را بفرستید:", [ShopBot.CANCEL_ROW]);
         return true;
       }
       if (step === "stock") {
@@ -2035,7 +2081,7 @@ export class ShopBot {
         data.stock = stock;
         flow.step = "description";
         await this.send(chatId,
-          "➕ افزودن محصول — قدم ۵ از ۶\nتوضیح محصول را بفرستید (یا «-» برای رد کردن):",
+          "➕ افزودن محصول — قدم ۵ از ۷\nتوضیح محصول را بفرستید (یا «-» برای رد کردن):",
           [ShopBot.CANCEL_ROW]);
         return true;
       }
@@ -2043,13 +2089,19 @@ export class ShopBot {
         data.description = text === "-" ? "" : text;
         flow.step = "photo";
         await this.send(chatId,
-          "➕ افزودن محصول — قدم ۶ از ۶\nحالا عکس محصول را بفرستید 📷",
+          "➕ افزودن محصول — قدم ۶ از ۷\nحالا عکس محصول را بفرستید 📷",
           [[{ text: "بدون عکس", callback_data: "adm:nophoto" }], ShopBot.CANCEL_ROW]);
         return true;
       }
       if (step === "photo") {
         await this.send(chatId, "عکس محصول را بفرستید 📷 (یا «بدون عکس» را بزنید)",
           [[{ text: "بدون عکس", callback_data: "adm:nophoto" }], ShopBot.CANCEL_ROW]);
+        return true;
+      }
+      if (step === "video") {
+        await this.send(chatId,
+          "🎬 ویدیوی کوتاه محصول را بفرستید (حداکثر ۲۰ مگابایت) یا «بدون ویدیو» را بزنید.",
+          [[{ text: "بدون ویدیو", callback_data: "adm:novideo" }], ShopBot.CANCEL_ROW]);
         return true;
       }
       if (step === "category" || step === "subcategory") {
@@ -2060,7 +2112,14 @@ export class ShopBot {
     return false;
   }
 
-  async finishAddProduct(chatId, flow, fileId) {
+  async askProductVideo(chatId, flow, photoFileId) {
+    flow.data.photo_file_id = photoFileId || null;
+    flow.step = "video";
+    await this.send(chatId,
+      "➕ افزودن محصول — قدم ۷ از ۷\n🎬 اگر کلیپ/ویدیوی کوتاهی از محصول دارید بفرستید (حداکثر ۲۰ مگابایت)، وگرنه «بدون ویدیو» را بزنید.",
+      [[{ text: "بدون ویدیو", callback_data: "adm:novideo" }], ShopBot.CANCEL_ROW]);
+  }
+  async finishAddProduct(chatId, flow, fileId, videoFileId = null) {
     const data = flow.data;
     const catalog = this.store.catalog;
     catalog.products ||= [];
@@ -2077,6 +2136,7 @@ export class ShopBot {
       photo_url: placeholder, photo_urls: placeholder ? [placeholder] : [],
     };
     if (fileId) product.telegram_file_id = fileId;
+    if (videoFileId) product.telegram_video_file_id = videoFileId;
     catalog.products.push(product);
     this.store.touch("catalog");
     this.setFlow(chatId, null);
@@ -2084,7 +2144,8 @@ export class ShopBot {
     await this.send(chatId,
       `✅ محصول «${product.name}» اضافه شد.\n` +
       `🗂 دسته: ${cat ? cat.name : data.category}\n` +
-      `💰 ${priceText(product)} | 📦 موجودی: ${faNum(product.stock)}\n` +
+      `💰 ${priceText(product)} | 📦 موجودی: ${faNum(product.stock)}` +
+      (videoFileId ? "\n🎬 ویدیوی محصول هم اضافه شد." : "") + "\n" +
       "همین حالا در ربات دیده می‌شود؛ در فروشگاه (مینی‌اپ) بعد از به‌روزرسانی بعدی دیده می‌شود.",
       [[{ text: "📢 انتشار در کانال", callback_data: `adm:postprod:${pid}` }],
        [{ text: "➕ افزودن محصول دیگر", callback_data: "adm:add" }],
@@ -2212,6 +2273,37 @@ export class ShopBot {
     }
     const text = (message.text || "").trim();
     if (!text) {
+      const video = message.video || message.animation || null;
+      if (video && video.file_id && this.isAdmin(chatId)) {
+        const flow = this.adminFlow(chatId);
+        if (flow && flow.step === "video") {
+          if (video.file_size && video.file_size > 20 * 1024 * 1024) {
+            await this.send(chatId,
+              "⚠️ ویدیو بزرگ‌تر از ۲۰ مگابایت است و در فروشگاه پخش نمی‌شود؛ کلیپ کوتاه‌تری بفرستید" +
+              (flow.type === "add_product" ? " یا «بدون ویدیو» را بزنید." : "."),
+              flow.type === "add_product"
+                ? [[{ text: "بدون ویدیو", callback_data: "adm:novideo" }],
+                   ShopBot.CANCEL_ROW]
+                : [ShopBot.CANCEL_ROW]);
+            return;
+          }
+          if (flow.type === "add_product") {
+            await this.finishAddProduct(chatId, flow,
+              flow.data.photo_file_id || null, video.file_id);
+          } else if (flow.type === "edit_product") {
+            const prod = this.product(flow.data.product_id);
+            if (prod) {
+              prod.telegram_video_file_id = video.file_id;
+              this.store.touch("catalog");
+              this.setFlow(chatId, null);
+              await this.send(chatId,
+                `🎬 ویدیوی «${prod.name || ""}» اضافه شد ✅ در ربات و فروشگاه (مینی‌اپ) دیده می‌شود.`);
+              await this.sendEditProduct(chatId, prod.id);
+            }
+          }
+          return;
+        }
+      }
       const photos = message.photo || [];
       if (photos.length) {
         const largest = photos.reduce((a, b) =>
@@ -2219,7 +2311,7 @@ export class ShopBot {
         const fileId = largest.file_id;
         const flow = this.isAdmin(chatId) ? this.adminFlow(chatId) : null;
         if (fileId && flow && flow.step === "photo") {
-          await this.finishAddProduct(chatId, flow, fileId);
+          await this.askProductVideo(chatId, flow, fileId);
         } else if (fileId) {
           await this.handleReceiptPhoto(message, chatId, fileId);
         }
@@ -2330,6 +2422,9 @@ export function publicCatalog(store, origin = "") {
       photo_url: proxy || p.photo_url || "",
       photo_urls: proxy ? [proxy]
         : (p.photo_urls || (p.photo_url ? [p.photo_url] : [])),
+      video_url: (p.telegram_video_file_id && origin)
+        ? `${origin}/video/${encodeURIComponent(p.id)}`
+        : (p.video_url || ""),
       reviews: [
         ...(p.reviews || []),
         ...store.reviews.filter((r) => r.product_id === p.id),
@@ -2406,6 +2501,53 @@ export async function handleRequest(request, env, fetchImpl = (...args) => fetch
     } catch (err) {
       console.error("photo proxy failed:", err);
       return jsonResponse({ ok: false, error: "photo unavailable" }, 502);
+    }
+  }
+
+  if (url.pathname.startsWith("/video/")) {
+    if (request.method !== "GET") return jsonResponse({ ok: false }, 405);
+    if (!env.BOT_TOKEN) return jsonResponse({ ok: false, error: "bot not configured" }, 500);
+    const productId = decodeURIComponent(url.pathname.slice("/video/".length));
+    const store = await new Store(env.SHOP_KV).load();
+    // Only video file_ids stored on catalog products are served.
+    const prod = (store.catalog.products || []).find((p) => p.id === productId);
+    if (!prod || !prod.telegram_video_file_id) {
+      return jsonResponse({ ok: false, error: "video not found" }, 404);
+    }
+    try {
+      const metaRes = await fetchImpl(
+        `https://api.telegram.org/bot${env.BOT_TOKEN}/getFile?file_id=${
+          encodeURIComponent(prod.telegram_video_file_id)}`);
+      const meta = await metaRes.json();
+      const filePath = meta?.result?.file_path || "";
+      if (!meta?.ok || !filePath || filePath.includes("..")) {
+        return jsonResponse({ ok: false, error: "video unavailable" }, 502);
+      }
+      const range = request.headers.get("Range");
+      const fileRes = await fetchImpl(
+        `https://api.telegram.org/file/bot${env.BOT_TOKEN}/${filePath}`,
+        range ? { headers: { Range: range } } : undefined);
+      if (!fileRes || (fileRes.ok === false && fileRes.status !== 206)) {
+        return jsonResponse({ ok: false, error: "video unavailable" }, 502);
+      }
+      const headers = {
+        "Content-Type": /\.webm$/i.test(filePath) ? "video/webm"
+          : /\.mov$/i.test(filePath) ? "video/quicktime" : "video/mp4",
+        "Cache-Control": "public, max-age=86400",
+        "Access-Control-Allow-Origin": "*",
+        "Accept-Ranges": "bytes",
+      };
+      for (const h of ["content-length", "content-range"]) {
+        const v = fileRes.headers?.get?.(h);
+        if (v) headers[h === "content-length" ? "Content-Length" : "Content-Range"] = v;
+      }
+      const body = fileRes.body
+        || (fileRes.arrayBuffer ? await fileRes.arrayBuffer() : null);
+      return new Response(body,
+        { status: fileRes.status === 206 ? 206 : 200, headers });
+    } catch (err) {
+      console.error("video proxy failed:", err);
+      return jsonResponse({ ok: false, error: "video unavailable" }, 502);
     }
   }
 
