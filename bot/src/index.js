@@ -261,6 +261,7 @@ export class Store {
     }
     const st = this.data.state;
     st.chats ||= {}; st.outbox ||= []; st.support_map ||= {}; st.seen_updates ||= [];
+    st.channel_posts ||= []; // timed channel posts awaiting auto-delete
     return this;
   }
   get catalog() { return this.data.catalog; }
@@ -1391,6 +1392,7 @@ export class ShopBot {
       [{ text: "🎟 کد تخفیف جدید", callback_data: "adm:discount" }],
       [{ text: "📣 اعلان/جشنواره", callback_data: "adm:announce" }],
       [{ text: "📢 پیام همگانی", callback_data: "adm:broadcast" }],
+      [{ text: "🗑 پست‌های زمان‌دار کانال", callback_data: "adm:timedposts" }],
       [{ text: "⚙️ تنظیمات فروشگاه", callback_data: "adm:settings" }],
       [{ text: "📦 سفارش‌ها", callback_data: "adm:orders" }],
       [{ text: "🧹 شروع تازه (پاک‌سازی نمونه‌ها)", callback_data: "adm:reset" }],
@@ -1616,10 +1618,114 @@ export class ShopBot {
     st.chats = {};
     st.outbox = [];
     st.support_map = {};
+    st.channel_posts = [];
     // seen_updates kept so old updates are not replayed.
     for (const k of ["catalog", "orders", "reviews", "announcement", "state"])
       this.store.touch(k);
     return counts;
+  }
+  // ----- timed channel posts (auto-delete) -----
+  channelPosts() {
+    const st = this.store.state;
+    if (!Array.isArray(st.channel_posts)) st.channel_posts = [];
+    return st.channel_posts;
+  }
+  async askPostDuration(chatId, prod) {
+    const btn = (label, days) => ({ text: label,
+      callback_data: `adm:postdur:${prod.id}:${days}` });
+    await this.send(chatId,
+      `📢 انتشار «${prod.name || ""}» در کانال\n🗑 پست بعد از چند روز خودکار پاک شود؟\n` +
+      "با حذف خودکار، کانال شلوغ نمی‌شود و محصول‌های جدید جای قدیمی‌ها را می‌گیرند.",
+      [[btn("۲ روز", 2), btn("۳ روز", 3), btn("۴ روز", 4), btn("۷ روز", 7)],
+       [btn("♾ بدون حذف", 0)],
+       ShopBot.CANCEL_ROW]);
+  }
+  async publishProductToChannel(chatId, prod, days) {
+    const caption = `${CATEGORY_ICONS[prod.category] || "🛍"} ${prod.name}\n` +
+      (prod.description ? prod.description + "\n" : "") +
+      `💰 قیمت: ${priceText(prod)}`;
+    const kb = [[{ text: "🛒 سفارش در ربات",
+                   url: `https://t.me/AalijenabDecorbot?start=prod_${prod.id}` }]];
+    let result;
+    if (prod.telegram_video_file_id) {
+      result = await this.api("sendVideo", { chat_id: CHANNEL_ID,
+        video: prod.telegram_video_file_id, caption,
+        supports_streaming: true, reply_markup: { inline_keyboard: kb } });
+    } else if (prod.telegram_file_id || prod.photo_url) {
+      const photo = prod.telegram_file_id || prod.photo_url;
+      result = await this.api("sendPhoto", { chat_id: CHANNEL_ID, photo, caption,
+        reply_markup: { inline_keyboard: kb } });
+    } else result = await this.send(CHANNEL_ID, caption, kb);
+    if (days > 0 && result?.message_id) {
+      const now = Date.now();
+      this.channelPosts().push({
+        message_id: result.message_id, chat_id: CHANNEL_ID,
+        product_id: prod.id, product_name: prod.name || "",
+        created_at: new Date(now).toISOString(),
+        delete_at: new Date(now + days * 24 * 3600 * 1000).toISOString(),
+      });
+      this.store.touch("state");
+      await this.send(chatId,
+        `محصول در کانال منتشر شد ✅\n🗑 ${faNum(days)} روز دیگر ` +
+        `(${formatTehran(new Date(now + days * 24 * 3600 * 1000).toISOString())}) خودکار پاک می‌شود.`,
+        [[{ text: "🗑 پست‌های زمان‌دار کانال", callback_data: "adm:timedposts" }],
+         [{ text: "🛠 پنل مدیریت", callback_data: "adm:menu" }]]);
+    } else {
+      await this.send(chatId, "محصول در کانال منتشر شد ✅ (بدون حذف خودکار)");
+    }
+  }
+  async sendTimedPosts(chatId) {
+    const posts = [...this.channelPosts()]
+      .filter((r) => r && r.message_id && r.delete_at)
+      .sort((a, b) => String(a.delete_at).localeCompare(String(b.delete_at)));
+    if (!posts.length) {
+      await this.send(chatId,
+        "🗑 پست زمان‌داری در کانال نیست.\n" +
+        "هنگام «انتشار در کانال» می‌توانید مدت ماندن پست (۲ تا ۷ روز) را انتخاب کنید تا بعدش خودکار پاک شود.",
+        [[{ text: "⬅️ پنل مدیریت", callback_data: "adm:menu" }]]);
+      return;
+    }
+    const lines = ["🗑 پست‌های زمان‌دار کانال", ""];
+    const rows = [];
+    for (const r of posts) {
+      const name = r.product_name || this.product(r.product_id)?.name || r.product_id || "";
+      lines.push(`• ${name} — حذف: ${formatTehran(r.delete_at)}`);
+      rows.push([{ text: `❌ لغو حذف «${String(name).slice(0, 35)}»`,
+                   callback_data: `adm:postcancel:${r.message_id}` }]);
+    }
+    rows.push([{ text: "⬅️ پنل مدیریت", callback_data: "adm:menu" }]);
+    await this.send(chatId, lines.join("\n"), rows);
+  }
+  // Hourly cron: delete expired timed posts. Already-deleted posts are
+  // dropped quietly; transient failures stay queued for the next run.
+  async deleteExpiredChannelPosts(nowMs = Date.now()) {
+    const posts = this.channelPosts();
+    if (!posts.length) return 0;
+    const keep = [];
+    let deleted = 0;
+    for (const r of posts) {
+      const at = Date.parse(r?.delete_at || "");
+      if (!r?.message_id || !Number.isFinite(at)) continue; // invalid: prune
+      if (at > nowMs) { keep.push(r); continue; }
+      try {
+        await this.api("deleteMessage",
+          { chat_id: r.chat_id || CHANNEL_ID, message_id: r.message_id }, 0);
+        deleted++;
+      } catch (err) {
+        if (/not found|message to delete|MESSAGE_ID_INVALID|can't be deleted|cannot be deleted/i
+            .test(String(err.message || err))) {
+          deleted++; // already gone: record cleaned
+        } else {
+          console.error("timed post delete failed:", r.message_id, err);
+          keep.push(r);
+        }
+      }
+    }
+    if (keep.length !== posts.length) {
+      this.store.state.channel_posts = keep;
+      this.store.touch("state");
+    }
+    return deleted;
   }
   async handleAdminCallback(callback, chatId, data) {
     if (!this.isAdmin(chatId)) {
@@ -1989,22 +2095,28 @@ export class ShopBot {
     } else if (action.startsWith("postprod:")) {
       const prod = this.product(action.slice(9));
       if (!prod) { await this.send(chatId, "محصول پیدا نشد."); return; }
-      const caption = `${CATEGORY_ICONS[prod.category] || "🛍"} ${prod.name}\n` +
-        (prod.description ? prod.description + "\n" : "") +
-        `💰 قیمت: ${priceText(prod)}`;
-      const kb = [[{ text: "🛒 سفارش در ربات",
-                     url: `https://t.me/AalijenabDecorbot?start=prod_${prod.id}` }]];
-      if (prod.telegram_video_file_id) {
-        await this.api("sendVideo", { chat_id: CHANNEL_ID,
-          video: prod.telegram_video_file_id, caption,
-          supports_streaming: true,
-          reply_markup: { inline_keyboard: kb } });
-      } else if (prod.telegram_file_id || prod.photo_url) {
-        const photo = prod.telegram_file_id || prod.photo_url;
-        await this.api("sendPhoto", { chat_id: CHANNEL_ID, photo, caption,
-          reply_markup: { inline_keyboard: kb } });
-      } else await this.send(CHANNEL_ID, caption, kb);
-      await this.send(chatId, "محصول در کانال منتشر شد ✅");
+      await this.askPostDuration(chatId, prod);
+    } else if (action.startsWith("postdur:")) {
+      const parts = action.split(":");
+      const days = parseInt(parts[parts.length - 1], 10);
+      const prod = this.product(parts.slice(1, -1).join(":"));
+      if (!prod || ![0, 2, 3, 4, 7].includes(days)) {
+        await this.send(chatId, "محصول پیدا نشد."); return;
+      }
+      await this.publishProductToChannel(chatId, prod, days);
+    } else if (action === "timedposts") {
+      this.setFlow(chatId, null);
+      await this.sendTimedPosts(chatId);
+    } else if (action.startsWith("postcancel:")) {
+      const mid = parseInt(action.slice("postcancel:".length), 10);
+      const posts = this.channelPosts();
+      const idx = posts.findIndex((r) => r.message_id === mid);
+      if (idx < 0) { await this.send(chatId, "این پست زمان‌دار پیدا نشد."); return; }
+      const [removed] = posts.splice(idx, 1);
+      this.store.touch("state");
+      await this.send(chatId,
+        `حذف خودکار «${removed.product_name || ""}» لغو شد؛ پست در کانال می‌ماند ✅`);
+      await this.sendTimedPosts(chatId);
     }
   }
 
@@ -2877,6 +2989,7 @@ export async function handleScheduled(env, fetchImpl = (...args) => fetch(...arg
   const store = await new Store(env.SHOP_KV).load();
   const bot = new ShopBot(env, store, fetchImpl);
   const sent = await bot.sendAbandonedReminders(nowMs);
+  await bot.deleteExpiredChannelPosts(nowMs);
   await store.persist();
   return sent;
 }
