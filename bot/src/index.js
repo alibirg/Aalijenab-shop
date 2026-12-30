@@ -8,6 +8,7 @@
 // Endpoints:
 //   GET  /            health check
 //   POST /webhook     Telegram updates (secret-token header required)
+//   GET  /photo/<product_id>                   -> Telegram photo proxy (catalog file_ids only)
 //   GET  /setup?key=<WEBHOOK_SECRET>            -> setWebhook to this origin
 //   GET  /setup?key=<WEBHOOK_SECRET>&action=info   -> getWebhookInfo
 //   GET  /setup?key=<WEBHOOK_SECRET>&action=delete -> deleteWebhook
@@ -326,6 +327,19 @@ export class ShopBot {
 
   // ----- catalog / settings -----
   category(id) { return (this.store.catalog.categories || []).find((c) => c.id === id) || null; }
+  mainCategories() {
+    const cats = this.store.catalog.categories || [];
+    const ids = new Set(cats.map((c) => c.id));
+    return cats.filter((c) => !c.parent_id || !ids.has(c.parent_id));
+  }
+  subcategories(parentId) {
+    return (this.store.catalog.categories || []).filter((c) => c.parent_id === parentId);
+  }
+  categoryProductIds(categoryId, includeSubs = true) {
+    const ids = new Set([categoryId]);
+    if (includeSubs) for (const c of this.subcategories(categoryId)) ids.add(c.id);
+    return ids;
+  }
   product(id) { return (this.store.catalog.products || []).find((p) => p.id === id) || null; }
   announcement() {
     const a = this.store.data.announcement;
@@ -411,7 +425,7 @@ export class ShopBot {
       rows.push([{ text: "🛍 ورود به فروشگاه", web_app: { url: this.miniAppUrl } }]);
     }
     let row = [];
-    for (const cat of this.store.catalog.categories || []) {
+    for (const cat of this.mainCategories()) {
       row.push({ text: `${CATEGORY_ICONS[cat.id] || "🛍"} ${cat.name}`,
                  callback_data: `cat:${cat.id}` });
       if (row.length === 2) { rows.push(row); row = []; }
@@ -447,21 +461,37 @@ export class ShopBot {
       [{ text: "⬅️ بازگشت", callback_data: "home" }],
     ]);
   }
-  async sendCategory(chatId, categoryId) {
+  async sendCategory(chatId, categoryId, all = false) {
     const cat = this.category(categoryId);
     if (!cat) { await this.send(chatId, "این دسته پیدا نشد.", this.homeKeyboard()); return; }
-    const products = (this.store.catalog.products || []).filter((p) => p.category === categoryId);
+    const subs = this.subcategories(categoryId);
+    const back = cat.parent_id && this.category(cat.parent_id)
+      ? { text: "⬅️ بازگشت", callback_data: `cat:${cat.parent_id}` }
+      : { text: "⬅️ دسته‌ها", callback_data: "home" };
+    if (subs.length && !all) {
+      const rows = [[{ text: `✨ همه محصولات ${cat.name}`, callback_data: `catall:${categoryId}` }]];
+      for (const sub of subs) {
+        const count = (this.store.catalog.products || [])
+          .filter((p) => p.category === sub.id).length;
+        rows.push([{ text: `🛍 ${sub.name} (${faNum(count)})`,
+                     callback_data: `cat:${sub.id}` }]);
+      }
+      rows.push([{ text: "🛒 سبد خرید", callback_data: "cart" }, back]);
+      await this.send(chatId,
+        `${CATEGORY_ICONS[categoryId] || "🛍"} ${cat.name}\n\nیک زیر‌دسته را انتخاب کنید:`, rows);
+      return;
+    }
+    const ids = this.categoryProductIds(categoryId, all);
+    const products = (this.store.catalog.products || []).filter((p) => ids.has(p.category));
     if (!products.length) {
-      await this.send(chatId, `فعلاً محصولی در دسته «${cat.name}» نیست.`,
-        [[{ text: "⬅️ بازگشت", callback_data: "home" }]]);
+      await this.send(chatId, `فعلاً محصولی در دسته «${cat.name}» نیست.`, [[back]]);
       return;
     }
     const rows = products.map((p) => [{
       text: `${p.name} — ${priceText(p)}${stockOf(p) === 0 ? " — ناموجود" : ""}`,
       callback_data: `prod:${p.id}`,
     }]);
-    rows.push([{ text: "🛒 سبد خرید", callback_data: "cart" },
-               { text: "⬅️ دسته‌ها", callback_data: "home" }]);
+    rows.push([{ text: "🛒 سبد خرید", callback_data: "cart" }, back]);
     await this.send(chatId,
       `${CATEGORY_ICONS[categoryId] || "🛍"} ${cat.name}\n\nیک محصول را انتخاب کنید:`, rows);
   }
@@ -1203,14 +1233,22 @@ export class ShopBot {
     for (const p of this.store.catalog.products || []) {
       counts[p.category] = (counts[p.category] || 0) + 1;
     }
-    const rows = (this.store.catalog.categories || []).map((c) => [{
-      text: `${CATEGORY_ICONS[c.id] || "🛍"} ${c.name} (${faNum(counts[c.id] || 0)} محصول)`,
-      callback_data: `adm:catm:${c.id}`,
-    }]);
-    rows.push([{ text: "➕ افزودن دسته جدید", callback_data: "adm:catadd" }]);
+    const rows = [];
+    for (const c of this.mainCategories()) {
+      const subs = this.subcategories(c.id);
+      const total = (counts[c.id] || 0)
+        + subs.reduce((a, sub) => a + (counts[sub.id] || 0), 0);
+      rows.push([{ text: `${CATEGORY_ICONS[c.id] || "🛍"} ${c.name} (${faNum(total)} محصول)`,
+                   callback_data: `adm:catm:${c.id}` }]);
+      for (const sub of subs) {
+        rows.push([{ text: `↳ ${sub.name} (${faNum(counts[sub.id] || 0)} محصول)`,
+                     callback_data: `adm:catm:${sub.id}` }]);
+      }
+    }
+    rows.push([{ text: "➕ افزودن دسته اصلی جدید", callback_data: "adm:catadd" }]);
     rows.push([{ text: "⬅️ پنل مدیریت", callback_data: "adm:menu" }]);
     await this.send(chatId,
-      "🗂 مدیریت دسته‌ها\nبرای تغییر نام یا حذف، یک دسته را انتخاب کنید:", rows);
+      "🗂 مدیریت دسته‌ها\nبرای افزودن زیر‌دسته، تغییر نام یا حذف، یک دسته را انتخاب کنید:", rows);
   }
   async sendAdminCategory(chatId, categoryId) {
     const cat = this.category(categoryId);
@@ -1223,13 +1261,18 @@ export class ShopBot {
     }
     const count = (this.store.catalog.products || [])
       .filter((p) => p.category === categoryId).length;
+    const subs = this.subcategories(categoryId);
+    const parent = cat.parent_id ? this.category(cat.parent_id) : null;
+    const rows = [[{ text: "➕ افزودن محصول در این دسته", callback_data: `adm:addcat:${categoryId}` }]];
+    if (!parent) rows.push([{ text: "➕ افزودن زیر‌دسته", callback_data: `adm:subadd:${categoryId}` }]);
+    rows.push([{ text: "🏷 تغییر نام دسته", callback_data: `adm:catren:${categoryId}` }]);
+    rows.push([{ text: "🗑 حذف دسته", callback_data: `adm:catdel:${categoryId}` }]);
+    rows.push([{ text: "⬅️ مدیریت دسته‌ها", callback_data: "adm:cats" }]);
+    rows.push([{ text: "⬅️ پنل مدیریت", callback_data: "adm:menu" }]);
     await this.send(chatId,
-      `${CATEGORY_ICONS[categoryId] || "🛍"} دسته «${cat.name}»\n🛍 تعداد محصول: ${faNum(count)}`,
-      [[{ text: "➕ افزودن محصول در این دسته", callback_data: `adm:addcat:${categoryId}` }],
-       [{ text: "🏷 تغییر نام دسته", callback_data: `adm:catren:${categoryId}` }],
-       [{ text: "🗑 حذف دسته", callback_data: `adm:catdel:${categoryId}` }],
-       [{ text: "⬅️ مدیریت دسته‌ها", callback_data: "adm:cats" }],
-       [{ text: "⬅️ پنل مدیریت", callback_data: "adm:menu" }]]);
+      `${CATEGORY_ICONS[categoryId] || "🛍"} دسته «${cat.name}»` +
+      (parent ? `\n🗂 زیر‌دسته «${parent.name}»` : `\n🗂 زیر‌دسته‌ها: ${faNum(subs.length)}`) +
+      `\n🛍 تعداد محصول مستقیم: ${faNum(count)}`, rows);
   }
   async sendAdminStats(chatId) {
     const orders = this.store.orders;
@@ -1338,7 +1381,7 @@ export class ShopBot {
         [[{ text: "🛠 پنل مدیریت", callback_data: "adm:menu" }]]);
     } else if (action === "add") {
       // Step-by-step add-product: pick a category first (or create one).
-      const rows = (catalog.categories || []).map((c) => [{
+      const rows = this.mainCategories().map((c) => [{
         text: `${CATEGORY_ICONS[c.id] || "🛍"} ${c.name}`,
         callback_data: `adm:cat:${c.id}`,
       }]);
@@ -1405,9 +1448,16 @@ export class ShopBot {
       this.setFlow(chatId, null);
       await this.sendAdminCategories(chatId);
     } else if (action === "catadd") {
-      this.setFlow(chatId, { type: "category", step: "add", data: {} });
+      this.setFlow(chatId, { type: "category", step: "add", data: { parent_id: null } });
       await this.send(chatId,
-        "🗂 افزودن دسته جدید\nنام دسته را بفرستید (مثلاً: آینه دکوراتیو):",
+        "🗂 افزودن دسته اصلی جدید\nنام دسته را بفرستید (مثلاً: آینه):",
+        [ShopBot.CANCEL_ROW]);
+    } else if (action.startsWith("subadd:")) {
+      const parent = this.category(action.slice(7));
+      if (!parent || parent.parent_id) { await this.send(chatId, "دسته اصلی پیدا نشد."); return; }
+      this.setFlow(chatId, { type: "category", step: "add", data: { parent_id: parent.id } });
+      await this.send(chatId,
+        `🗂 افزودن زیر‌دسته برای «${parent.name}»\nنام زیر‌دسته را بفرستید (مثلاً: آینه قدی):`,
         [ShopBot.CANCEL_ROW]);
     } else if (action.startsWith("catm:")) {
       this.setFlow(chatId, null);
@@ -1425,9 +1475,10 @@ export class ShopBot {
       const categoryId = action.slice(9);
       const cat = this.category(categoryId);
       if (!cat) { await this.send(chatId, "دسته پیدا نشد."); return; }
-      if ((catalog.products || []).some((p) => p.category === categoryId)) {
+      if ((catalog.products || []).some((p) => p.category === categoryId)
+          || this.subcategories(categoryId).length) {
         await this.send(chatId,
-          `⚠️ دسته «${cat.name}» محصول دارد و حذف نمی‌شود.\nاول محصولاتش را حذف کنید یا به دسته دیگری منتقل کنید.`,
+          `⚠️ دسته «${cat.name}» محصول یا زیر‌دسته دارد و حذف نمی‌شود.\nاول محصولات و زیر‌دسته‌هایش را حذف کنید.`,
           [[{ text: "🗂 مدیریت دسته‌ها", callback_data: "adm:cats" }]]);
         return;
       }
@@ -1443,9 +1494,10 @@ export class ShopBot {
       const cat = this.category(categoryId);
       if (!cat) { await this.send(chatId, "دسته پیدا نشد."); return; }
       const count = (catalog.products || []).filter((p) => p.category === categoryId).length;
-      if (count) {
+      const subCount = this.subcategories(categoryId).length;
+      if (count || subCount) {
         await this.send(chatId,
-          `⚠️ دسته «${cat.name}» ${faNum(count)} محصول دارد و حذف نمی‌شود.\nاول محصولاتش را حذف کنید یا به دسته دیگری منتقل کنید.`,
+          `⚠️ دسته «${cat.name}» ${faNum(count)} محصول و ${faNum(subCount)} زیر‌دسته دارد و حذف نمی‌شود.\nاول محصولات و زیر‌دسته‌هایش را حذف کنید.`,
           [[{ text: "⬅️ برگشت به دسته", callback_data: `adm:catm:${categoryId}` }],
            [{ text: "🗂 مدیریت دسته‌ها", callback_data: "adm:cats" }]]);
         return;
@@ -1458,11 +1510,33 @@ export class ShopBot {
     } else if (action === "stats") {
       this.setFlow(chatId, null);
       await this.sendAdminStats(chatId);
+    } else if (action.startsWith("subcat:") || action.startsWith("catdirect:")) {
+      const flow = this.adminFlow(chatId);
+      const categoryId = action.slice(action.indexOf(":") + 1);
+      if (!flow || flow.step !== "subcategory" || !this.category(categoryId)) {
+        await this.sendAdminMenu(chatId); return;
+      }
+      flow.data.category = categoryId;
+      flow.step = "name";
+      await this.send(chatId,
+        "➕ افزودن محصول — قدم ۲ از ۶\nنام محصول را بفرستید:", [ShopBot.CANCEL_ROW]);
     } else if (action.startsWith("cat:")) {
       const flow = this.adminFlow(chatId);
       const categoryId = action.slice(4);
       if (!flow || flow.step !== "category" || !this.category(categoryId)) {
         await this.sendAdminMenu(chatId); return;
+      }
+      const subs = this.subcategories(categoryId);
+      if (subs.length) {
+        flow.step = "subcategory";
+        const rows = subs.map((sub) => [{
+          text: `🛍 ${sub.name}`, callback_data: `adm:subcat:${sub.id}` }]);
+        rows.push([{ text: "📦 محصول مستقیم در همین دسته اصلی",
+                     callback_data: `adm:catdirect:${categoryId}` }]);
+        rows.push(ShopBot.CANCEL_ROW);
+        await this.send(chatId,
+          "➕ افزودن محصول — زیر‌دسته را انتخاب کنید:", rows);
+        return;
       }
       flow.data.category = categoryId;
       flow.step = "name";
@@ -1727,8 +1801,10 @@ export class ShopBot {
       catalog.categories ||= [];
       const categories = catalog.categories;
       const categoryId = step === "rename" ? data.category_id : null;
+      const parentId = step === "add" ? (data.parent_id || null) : null;
       if (categories.some((c) => String(c.name || "").trim() === name
-          && c.id !== categoryId)) {
+          && c.id !== categoryId
+          && (step === "rename" || (c.parent_id || null) === parentId))) {
         await this.send(chatId, `⚠️ دسته‌ای با نام «${name}» از قبل هست؛ نام دیگری بفرستید:`,
           [ShopBot.CANCEL_ROW]);
         return true;
@@ -1739,8 +1815,10 @@ export class ShopBot {
         cid = `c${Math.floor(Date.now() / 1000)}`;
         let n = 1;
         while (existing.has(cid)) { n++; cid = `c${Math.floor(Date.now() / 1000)}_${n}`; }
-        categories.push({ id: cid, name });
-        done = `🗂 دسته «${name}» اضافه شد ✅`;
+        categories.push({ id: cid, name, parent_id: parentId });
+        done = parentId
+          ? `🗂 زیر‌دسته «${name}» اضافه شد ✅`
+          : `🗂 دسته «${name}» اضافه شد ✅`;
       } else if (step === "rename") {
         const cat = categories.find((c) => c.id === categoryId);
         if (!cat) {
@@ -1854,7 +1932,7 @@ export class ShopBot {
           [[{ text: "بدون عکس", callback_data: "adm:nophoto" }], ShopBot.CANCEL_ROW]);
         return true;
       }
-      if (step === "category") {
+      if (step === "category" || step === "subcategory") {
         await this.send(chatId, "دسته را با دکمه‌ها انتخاب کنید.");
         return true;
       }
@@ -1870,7 +1948,7 @@ export class ShopBot {
     let pid = `p${Math.floor(Date.now() / 1000)}`;
     let n = 1;
     while (existing.has(pid)) { n++; pid = `p${Math.floor(Date.now() / 1000)}_${n}`; }
-    const placeholder = (catalog.products.find(
+    const placeholder = fileId ? "" : (catalog.products.find(
       (p) => p.category === data.category && p.photo_url) || {}).photo_url || "";
     const product = {
       id: pid, category: data.category, name: data.name,
@@ -1941,6 +2019,9 @@ export class ShopBot {
     }
     if (data === "home") {
       await this.answerCallback(callback.id); await this.sendHome(chatId);
+    } else if (data.startsWith("catall:")) {
+      await this.answerCallback(callback.id);
+      await this.sendCategory(chatId, data.slice(7), true);
     } else if (data.startsWith("cat:")) {
       await this.answerCallback(callback.id);
       await this.sendCategory(chatId, data.slice(4));
@@ -2108,12 +2189,16 @@ function secretEquals(a, b) {
 // stored in KV (admin add/edit/category changes appear immediately, no
 // static rebuild). Internal fields (stock ledger, telegram file ids,
 // discount codes) are not exposed.
-export function publicCatalog(store) {
+export function publicCatalog(store, origin = "") {
   const catalog = store.catalog;
   return {
     shop_name: catalog.shop_name || "عالی‌جناب دکور",
-    categories: (catalog.categories || []).map((c) => ({ id: c.id, name: c.name })),
-    products: (catalog.products || []).map((p) => ({
+    categories: (catalog.categories || []).map((c) => ({
+      id: c.id, name: c.name, parent_id: c.parent_id || null })),
+    products: (catalog.products || []).map((p) => {
+      const proxy = p.telegram_file_id && origin
+        ? `${origin}/photo/${encodeURIComponent(p.id)}` : "";
+      return {
       id: p.id,
       category: p.category,
       name: p.name,
@@ -2121,14 +2206,16 @@ export function publicCatalog(store) {
       price_toman: p.price_toman,
       old_price: p.old_price ?? null,
       stock: stockOf(p),
-      photo_url: p.photo_url || "",
-      photo_urls: p.photo_urls || (p.photo_url ? [p.photo_url] : []),
+      photo_url: proxy || p.photo_url || "",
+      photo_urls: proxy ? [proxy]
+        : (p.photo_urls || (p.photo_url ? [p.photo_url] : [])),
       reviews: [
         ...(p.reviews || []),
         ...store.reviews.filter((r) => r.product_id === p.id),
       ].filter((r) => r && typeof r.stars === "number")
        .map((r) => ({ name: r.name || "مشتری", stars: r.stars, text: r.text || "" })),
-    })),
+      };
+    }),
     announcement: store.data.announcement?.active
       ? store.data.announcement.text || null : null,
     updated_at: new Date().toISOString(),
@@ -2154,10 +2241,48 @@ export async function handleRequest(request, env, fetchImpl = (...args) => fetch
     if (request.method !== "GET") return jsonResponse({ ok: false }, 405);
     const store = await new Store(env.SHOP_KV).load();
     await store.persist(); // write seed on first run
-    return jsonResponse(publicCatalog(store), 200, {
+    return jsonResponse(publicCatalog(store, url.origin), 200, {
       "Access-Control-Allow-Origin": "*",
       "Cache-Control": "public, max-age=60",
     });
+  }
+
+  if (url.pathname.startsWith("/photo/")) {
+    if (request.method !== "GET") return jsonResponse({ ok: false }, 405);
+    if (!env.BOT_TOKEN) return jsonResponse({ ok: false, error: "bot not configured" }, 500);
+    const productId = decodeURIComponent(url.pathname.slice("/photo/".length));
+    const store = await new Store(env.SHOP_KV).load();
+    // Only file_ids stored on catalog products are served (no open proxy).
+    const prod = (store.catalog.products || []).find((p) => p.id === productId);
+    if (!prod || !prod.telegram_file_id) {
+      return jsonResponse({ ok: false, error: "photo not found" }, 404);
+    }
+    try {
+      const metaRes = await fetchImpl(
+        `https://api.telegram.org/bot${env.BOT_TOKEN}/getFile?file_id=${
+          encodeURIComponent(prod.telegram_file_id)}`);
+      const meta = await metaRes.json();
+      const filePath = meta?.result?.file_path || "";
+      if (!meta?.ok || !filePath || filePath.includes("..")) {
+        return jsonResponse({ ok: false, error: "photo unavailable" }, 502);
+      }
+      const fileRes = await fetchImpl(
+        `https://api.telegram.org/file/bot${env.BOT_TOKEN}/${filePath}`);
+      if (!fileRes || (fileRes.ok === false)) {
+        return jsonResponse({ ok: false, error: "photo unavailable" }, 502);
+      }
+      const headers = {
+        "Content-Type": fileRes.headers?.get?.("content-type") || "image/jpeg",
+        "Cache-Control": "public, max-age=86400",
+        "Access-Control-Allow-Origin": "*",
+      };
+      const body = fileRes.body
+        || (fileRes.arrayBuffer ? await fileRes.arrayBuffer() : null);
+      return new Response(body, { status: 200, headers });
+    } catch (err) {
+      console.error("photo proxy failed:", err);
+      return jsonResponse({ ok: false, error: "photo unavailable" }, 502);
+    }
   }
 
   if (url.pathname === "/setup") {
